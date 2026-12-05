@@ -11,6 +11,7 @@ from ..core.books import Reference, book_name
 from ..core.context import AppContext
 from ..core.text import to_plain
 from ..i18n import tr
+from .reference_actions import wire_all
 from .rich_browser import RichBrowser
 from .theme import document_css_for, palette
 
@@ -21,6 +22,7 @@ class CitationPane(QWidget):
     """Grouped list of verses retrieved from a citation chain."""
 
     open_reference = Signal(object)
+    reference_target = Signal(object, object)
 
     def __init__(self, ctx: AppContext, parent=None):
         super().__init__(parent)
@@ -58,6 +60,8 @@ class CitationPane(QWidget):
         self.browser.setOpenLinks(False)
         self.browser.setOpenExternalLinks(False)
         self.browser.anchorClicked.connect(self._on_anchor)
+        wire_all([self.browser],
+                 lambda ref, target: self.reference_target.emit(ref, target))
         self.browser.document().setDefaultStyleSheet(
             document_css_for(self.settings)
         )
@@ -161,6 +165,9 @@ class CitationPane(QWidget):
             page = mod.bible_verse(ref.book, ref.chapter, ref.verse)
             return [page] if page is not None else []
         return mod.bible_chapter(ref.book, ref.chapter)
+
+    def set_open_targets(self, targets) -> None:
+        self.browser.set_open_targets(targets)
 
     def _on_anchor(self, url) -> None:
         if url.scheme() != "cit":

@@ -18,7 +18,8 @@ from PySide6.QtWidgets import (
 
 from .. import __version__, i18n
 from ..config import asset
-from ..core.books import Reference, parse_reference
+from ..core.books import Reference
+from ..core.reflinks import parse_any_reference
 from ..core.catalog import KIND_ORDER, Catalog
 from ..core.context import AppContext
 from ..core.indexer import Indexer
@@ -300,6 +301,7 @@ class MainWindow(QMainWindow):
         ws.search_requested.connect(self._search_for)
         ws.open_module.connect(self._open_entry_dialog)
         ws.reference_requested.connect(self._go_reference)
+        ws.reference_target.connect(self._open_reference_target)
 
         if state:
             ws.apply_state(state)
@@ -320,7 +322,79 @@ class MainWindow(QMainWindow):
         self._workspaces.append(ws)
         if activate:
             self.tabs.setCurrentIndex(idx)
+        self._refresh_open_targets()
         return ws
+
+    def _workspace_id(self, ws: Workspace) -> str:
+        """Stable identifier for the reference menus (not `id()`, which can
+        be reused after a tab is closed)."""
+        ws_id = getattr(ws, "workspace_id", "")
+        if not ws_id:
+            self._workspace_seq = getattr(self, "_workspace_seq", 0) + 1
+            ws_id = f"ws{self._workspace_seq}"
+            ws.workspace_id = ws_id
+        return ws_id
+
+    def _refresh_open_targets(self) -> None:
+        """Tell every reference menu which workspaces it can open into.
+
+        Bible workspaces are offered; the others cannot show a verse, so the
+        menu lists only destinations that will work.
+        """
+        targets = [(self._workspace_id(ws), ws.name)
+                   for ws in self._workspaces if ws.is_bible()]
+        for ws in self._workspaces:
+            ws.set_open_targets(targets)
+
+    def _duplicate_workspace(self, source: Workspace) -> Workspace:
+        """A new tab with the same layout, leaving `source` untouched."""
+        state = dict(source.state())
+        # The active tab is the first one, so "Workspace A" is often in use.
+        _letter, name = self._next_name()
+        state["name_auto"] = False   # the copy keeps the name it was given
+        state["name"] = name
+        copy = self._add_workspace(name=name, color=source.color, state=state)
+        copy.name_auto = False
+        idx = self._workspace_index(copy)
+        if idx >= 0:
+            self.tabs.setTabText(idx, copy.name)
+            self.tabs.setTabToolTip(idx, self._workspace_tooltip(copy))
+        return copy
+
+    def _open_reference_target(self, ref, target) -> None:
+        """Open `ref` in the current Bible pane, a copy of it, or a workspace.
+
+        `target` is "current", "new" or a workspace id. Only Bible workspaces
+        can show a verse: the menus list those only, and an unknown or
+        non-Bible destination is refused explicitly (never redirected to a
+        different workspace than the one the user chose).
+        """
+        if ref is None:
+            return
+        if target == "current":
+            self._navigate_bible(ref)
+            return
+        if target == "new":
+            # From a dictionary/book view there is no Bible layout to copy, so
+            # the new workspace starts from the reading one.
+            source = self._bible_workspace()
+            copy = self._duplicate_workspace(source)
+            copy.bible.navigate(ref)
+            idx = self._workspace_index(copy)
+            if idx >= 0:
+                self.tabs.setCurrentIndex(idx)
+            return
+        for ws in self._workspaces:
+            if self._workspace_id(ws) == target:
+                if ws.is_bible():
+                    ws.bible.navigate(ref)
+                    idx = self._workspace_index(ws)
+                    if idx >= 0:
+                        self.tabs.setCurrentIndex(idx)
+                else:
+                    self.statusBar().showMessage(tr("workspace.not_bible"), 4000)
+                return
+        self.statusBar().showMessage(tr("workspace.gone"), 4000)
 
     def _workspace_tooltip(self, ws: Workspace) -> str:
         row = self.ctx.catalog.by_rel_path(ws.main_rel) if ws.main_rel else None
@@ -355,6 +429,7 @@ class MainWindow(QMainWindow):
             self._workspaces.remove(widget)
         self.tabs.removeTab(index)
         widget.deleteLater()
+        self._refresh_open_targets()   # no stale destination in the menus
 
     def _tab_menu(self, pos) -> None:
         index = self.tabs.tabBar().tabAt(pos)
@@ -385,9 +460,11 @@ class MainWindow(QMainWindow):
         )
         if ok and name.strip():
             ws.name = name.strip()
+            ws.name_auto = False
             idx = self._workspace_index(ws)
             self.tabs.setTabText(idx, ws.name)
             self.tabs.setTabToolTip(idx, self._workspace_tooltip(ws))
+            self._refresh_open_targets()   # menus show the new name
             self._save_state()
 
     def _set_workspace_color(self, ws: Workspace, color: str) -> None:
@@ -397,6 +474,7 @@ class MainWindow(QMainWindow):
         self._save_state()
 
     def _on_tab_changed(self, index: int) -> None:
+        self._refresh_open_targets()
         widget = self.tabs.widget(index)
         if isinstance(widget, Workspace):
             self.settings.workspace_active = self._workspaces.index(widget) \
@@ -480,16 +558,12 @@ class MainWindow(QMainWindow):
         return ws
 
     def _go_reference(self, ref_text: str) -> None:
-        ref = parse_reference(ref_text)
-        if ref is None:
-            import re
+        """Navigation from the resource tree / search: same parser as the links."""
+        self._navigate_bible(parse_any_reference(ref_text))
 
-            m = re.search(r"([1-3]?\s*[A-Za-zÁÉÍÓÚÑáéíóúñ]+)\s+(\d+)(?::(\d+))?", ref_text)
-            if m:
-                ref = parse_reference(
-                    f"{m.group(1)} {m.group(2)}" + (f":{m.group(3)}" if m.group(3) else "")
-                )
-        if not ref:
+    def _navigate_bible(self, ref) -> None:
+        """Move the Bible pane of the active (or first) workspace to `ref`."""
+        if ref is None:
             return
         ws = self._bible_workspace()
         ws.bible.navigate(ref)

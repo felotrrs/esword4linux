@@ -42,6 +42,7 @@ from ..core.text import to_rich
 from ..i18n import tr
 from .bible_combo import BibleComboBox, fill_bible_combo
 from .language import language_label
+from .reference_actions import wire_all
 from .rich_browser import RichBrowser
 from .theme import document_css_for, palette
 
@@ -554,6 +555,7 @@ class CompareBand(QWidget):
 
 
 class CompareView(QWidget):
+    reference_target = Signal(object, object)
     """Verse-aligned table with one or two stacked bands."""
 
     remove_requested = Signal(int)
@@ -616,11 +618,19 @@ class CompareView(QWidget):
             band.browser.verticalScrollBar().valueChanged.connect(
                 lambda value, source=band: self._on_band_scroll(source, value)
             )
+        for band in self._bands:
+            # Same middle click / reference menu as every other pane.
+            wire_all([band.browser],
+                     lambda ref, target: self.reference_target.emit(ref, target))
         layout.addWidget(self.splitter, 1)
         self._bands[1].setVisible(False)
         self._place_bands()
 
     # ── read-only views of the first band (public API) ───────────────────
+    def set_open_targets(self, targets) -> None:
+        for band in self._bands:
+            band.browser.set_open_targets(targets)
+
     @property
     def browser(self) -> RichBrowser:
         return self._bands[0].browser

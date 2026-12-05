@@ -17,6 +17,7 @@ from ..core.text import to_rich
 from ..i18n import tr
 from .bible_view import fill_bible_combo
 from .image_viewer import ImageViewer
+from .reference_actions import wire_all
 from .rich_browser import RichBrowser
 from .theme import document_css_for
 
@@ -28,6 +29,8 @@ HANDLE_WIDTH = 15
 
 class LibraryView(QWidget):
     open_reference = Signal(str)
+    # (reference text, target): "current", "new" or a workspace id.
+    reference_target = Signal(object, object)
     # Emitted when the user changes the reference Bible of this workspace
     ref_bible_changed = Signal(str)
 
@@ -195,6 +198,8 @@ class LibraryView(QWidget):
         self.detail.setOpenLinks(False)
         self.detail.setOpenExternalLinks(False)
         self.detail.anchorClicked.connect(self._on_anchor)
+        wire_all([self.detail],
+                 lambda ref, target: self.reference_target.emit(ref, target))
         self.detail.document().setDefaultStyleSheet(
             document_css_for(self.settings)
         )
@@ -510,4 +515,8 @@ class LibraryView(QWidget):
     def _on_anchor(self, url) -> None:
         if url.scheme() == "ref":
             self.open_reference.emit(url.path() or url.toString()[4:])
+
+    def set_open_targets(self, targets) -> None:
+        """Workspaces offered by the reference menu of the entry view."""
+        self.detail.set_open_targets(targets)
 
