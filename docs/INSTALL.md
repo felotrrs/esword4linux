@@ -1,9 +1,11 @@
-# Installation guide — Linux Mint and Ubuntu
+# Installation guide — Linux Mint, Ubuntu and Arch-based distributions
 
 This guide covers, in order of preference, the public Launchpad PPA, the native
 Debian package of **esword4linux v0.6.0** and, as an alternative, a source
-installation on Debian/Ubuntu-based systems. All of them keep user data in the
-XDG directories and never modify the e-Sword modules folder.
+installation. The `.deb` and the PPA are for Debian/Ubuntu-based systems; the
+source installation also runs on Arch-based distributions with their own package
+names. All of them keep user data in the XDG directories and never modify the
+e-Sword modules folder.
 
 ## Launchpad PPA (recommended on Ubuntu 24.04 LTS)
 
@@ -281,8 +283,16 @@ QT_QPA_PLATFORM=xcb esword4linux
 
 - The package is `amd64` only. The pinned PySide6 wheel is x86_64 and
   `manylinux_2_34`.
-- Only Ubuntu 24.04 and Linux Mint 22.x were tested. Future releases are not
-  claimed compatible.
+- Ubuntu 24.04, Linux Mint 22.x and Ubuntu 26.04 (community-tested, see the
+  validation matrix) were exercised. Other future releases are not claimed
+  compatible.
+- Building needs `python3-pip`: the wheelhouse step runs
+  `python3 -m pip download --require-hashes` against the system interpreter, and
+  `pip` is not part of the `python3` package. `python3-yaml` is a separate
+  `Build-Depends`, used by `packaging/validate_runtime.py`, not by `pip`.
+  (The virtual-environment isolation that hides distribution packages from a
+  resolved environment is PEP 405; PEP 470 is unrelated.) `build-deb.sh`
+  reports the missing `pip` explicitly.
 - X11 launch was validated. Wayland was validated with the Weston 13 headless
   and kiosk backends (platform plugin loaded, window process alive); a full
   desktop compositor session (GNOME/KDE/wlroots) was not available in the
@@ -308,6 +318,12 @@ The commands and package names below were verified against:
 The project declares Python 3.10 or newer. Other Mint or Ubuntu releases were
 **not verified** for v0.6.0. In particular, Wayland was not verified; the
 PySide6 package does include a Wayland platform plugin.
+
+On Python 3.14 and newer, pip skips PySide6 releases that do not publish a
+wheel for that interpreter, so the first `./run.sh` installs **PySide6 6.10.1
+or newer** even though the declared floor is 6.6. The current PySide6 release
+supports Python 3.10–3.15. This path is not part of the project's validated
+matrix.
 
 ### 1. Install system dependencies
 
@@ -335,7 +351,7 @@ sudo apt install -y curl unzip
 
 Notes:
 
-- `python3-pip` is not required. `run.sh` creates a virtual environment and
+- `python3-pip` is not required for the source installation. `run.sh` creates a virtual environment and
   uses the `pip` inside it.
 - `git` is only needed for the Git installation method.
 - `make` is only needed for `make install`, `make run`, `make desktop`,
@@ -343,6 +359,52 @@ Notes:
   `make clean`.
 - Do not run the application or `make desktop` with `sudo`. Everything is
   installed under your user account.
+
+### Arch-based distributions (experimental)
+
+The source installation works on Arch-based distributions. This is
+**community-tested, not validated by the project**: a single session on
+**Artix Linux** (rolling, Python 3.14.10, X11) exercised `run.sh`, the test
+suite, the first-run dialog, a catalog scan and encrypted modules. Arch
+Linux, EndeavourOS, CachyOS and Manjaro share the commands below but were not
+run. Wayland sessions are untested.
+
+The interpreter and the command-line tools are the packages below. The Qt
+runtime libraries are **not** dependencies of `python` or `git`; on a system
+without an Xorg/desktop stack they have to be installed explicitly:
+
+```bash
+# interpreter and command-line tools
+sudo pacman -S --needed python git make curl unzip
+
+# Qt runtime libraries (skip the ones your desktop already provides)
+sudo pacman -S --needed libxcb xcb-util xcb-util-cursor xcb-util-image \
+    xcb-util-keysyms xcb-util-renderutil xcb-util-wm \
+    libxkbcommon libxkbcommon-x11 libglvnd mesa
+```
+
+Notes specific to Arch-based systems:
+
+- The interpreter is `python`, not `python3`. `python` includes `venv` and
+  `ensurepip`, so there is no `python3-venv` equivalent to install.
+- The packages above provide every library `libqxcb.so` links against:
+  `libxcb` covers the `libxcb-*`, randr, render, shape, shm and sync parts;
+  `xcb-util*` covers `libxcb-util`, `libxcb-image`, `libxcb-keysyms` and
+  `libxcb-render-util`; `xcb-util-wm` provides `libxcb-icccm`. The plugin will
+  not start without `xcb-util-cursor` (`libxcb-cursor`).
+- If Qt still reports that the `xcb` platform plugin cannot be loaded, list
+  the unresolved libraries with `ldd` (see *Qt cannot load the `xcb` platform
+  plugin* below) and find the package that provides each one. `pacman -F`
+  needs a synced file database first:
+
+  ```bash
+  sudo pacman -S pkgfile
+  sudo pkgfile -u
+  pacman -F <library name>
+  ```
+
+Then continue with step 2. `run.sh` creates `.venv` and installs PySide6 and
+PyYAML from PyPI exactly as on Debian/Ubuntu.
 
 ### 2. Install the application
 
@@ -552,6 +614,15 @@ rm -rf .venv
 ./run.sh
 ```
 
+On Arch-based systems `venv` is part of the `python` package; reinstall it and
+retry:
+
+```bash
+sudo pacman -S python
+rm -rf .venv
+./run.sh
+```
+
 ### Qt cannot load the `xcb` platform plugin
 
 Typical symptom:
@@ -577,6 +648,12 @@ Install `make`:
 
 ```bash
 sudo apt install -y make
+```
+
+On Arch-based systems:
+
+```bash
+sudo pacman -S make
 ```
 
 ### The first run fails while downloading dependencies
@@ -612,9 +689,30 @@ location.
 | Linux Mint 22.3 (Ubuntu 24.04 base) | Wayland | Native `.deb`, Weston 13 headless/kiosk | Wayland plugin + window process validated; full desktop session not validated |
 | Ubuntu 24.04 LTS | X11 | Native `.deb` from a file | Not validated in a clean VM |
 | Ubuntu 24.04 LTS | Wayland | Native `.deb` from a file | Not validated in a clean VM |
+| Artix Linux (rolling), Python 3.14.10 | X11 | Source (`./run.sh`), PySide6 6.12 | Community-tested, not validated by the project: `make test` on `main` (335 passed, 36 skipped), first run, catalog scan, and encrypted Bible, commentary, dictionary, lexicon, book and devotional modules read and indexed |
+| Ubuntu 26.04 LTS (Lubuntu 26.04.1 VM), Python 3.14.4 | X11 | Native `.deb` built from a source snapshot, xcb plugin | Community-tested, not validated by the project: `packaging/build-deb.sh --no-lintian` succeeds (debhelper 13.31), the package installs with `apt`, no unresolved libraries in `libqxcb.so`, the launcher rejects a missing display, and all 53 module files of a real library are classified (one is a 0-byte file) |
 
 A `.deb` build is not a substitute for runtime validation. The table records
 what was actually exercised; do not claim a row that was not run.
+
+### Encrypted modules
+
+The encrypted modules in the Artix row were read with **Index → Decrypt
+encrypted modules** (or `make encrypted`), which is the supported order for
+bulk work:
+
+- **Bibles** keep their `Bible.Scripture` ciphertext. Opening one without the
+  index decrypts only the chapters that are displayed; the indexer decrypts the
+  whole book set with a process pool.
+- **Commentaries, dictionaries, lexicons, books and devotionals** store their
+  content columns as SQLitePlus blobs. Opening one and opening its entries
+  works without an index; indexing it makes it searchable.
+- A module with a different SQLitePlus key fails explicitly
+  (`empty decryption (wrong SQLitePlus key?)`) instead of showing empty pages.
+- Encrypted **maps** (`.mapx`): reading a map decrypts only the selected
+  picture.
+
+Wayland was not tested.
 
 ## Unresolved technical uncertainty
 
