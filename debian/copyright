@@ -52,6 +52,11 @@ Comment: Qt 6.12.0 is used under LGPL-3.0-only. Some Qt libraries and plugins
  licenses/Qt/. The license expression above is conservative: not every
  component applies to every object file.
 
+Files: *
+Comment: libgcrypt20 is a Depends, not bundled: the application loads the
+ system library at runtime through ctypes (LGPL-2.1-or-later). No libgcrypt
+ code or header is shipped with this package.
+
 Files: opt/esword4linux/python/PySide6/*
 Copyright: The Qt Company Ltd. and Qt contributors
 License: LGPL-3.0-only

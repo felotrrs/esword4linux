@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+- Fixed: **current e-Sword atlases (`.refx`) showed no map.** They are
+  `Reference` modules with `Details.Graphics = 1`; they are now classified as
+  maps by structure, so the map panel, entry count and A-Z list work.
+- Fixed: an embedded picture (`<img src="data:image/…;base64,…">`) is kept in
+  rendered text. Its data URI is longer than the tag split, so it used to be
+  dropped and a map page came out empty.
+- Fixed: rendering a page with an embedded picture took ~50 s. `_tidy` used
+  repeated-group regexes that are quadratic on megabytes of base64, and
+  `is_markup` ran two regexes over the whole value; both are now linear, and
+  `decode_raw` samples 512 bytes instead of the whole value for UTF-16LE.
+
+- Fixed: closing a tab while its picture was still loading raised
+  `RuntimeError: Internal C++ object already deleted` from the queued
+  `fit_to_window`.
+
 ## 0.6.0 — 2026-11-22
 
 - Fixed: on the **first launch** the commentary selector was empty until the
