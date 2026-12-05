@@ -114,10 +114,12 @@ class BiblePane(QWidget):
 
         self.commentary = CommentaryPane(self.ctx)
         self.commentary.open_module.connect(self.open_module)
+        self.commentary.open_reference.connect(self._open_citation_reference)
         self.commentary.open_inline.connect(self._show_commentary_inline)
         self.commentary.module_changed.connect(self._on_commentary_changed)
         self.strong = StrongPane(self.ctx)
         self.strong.open_module.connect(self.open_module)
+        self.strong.open_reference.connect(self._open_citation_reference)
         self.strong.lexicon_changed.connect(self._on_strong_changed)
 
         self.bottom = QStackedWidget()

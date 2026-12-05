@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (
     QComboBox, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget,
 )
 
+from ..core.reflinks import reference_for_url
 from ..core.context import AppContext
 from ..core.refs import link_references
 from ..core.text import snippet, to_plain, to_rich
@@ -24,6 +25,7 @@ class CommentaryPane(QWidget):
 
     open_module = Signal(int, str)
     open_inline = Signal()
+    open_reference = Signal(object)
     module_changed = Signal(str)
 
     def __init__(self, ctx: AppContext, parent=None):
@@ -231,3 +233,10 @@ class CommentaryPane(QWidget):
             row = self._module_row()
             if row is not None:
                 self.open_module.emit(row["id"], url.path() or url.toString()[5:])
+            return
+        if url.scheme() == "ref":
+            # Same behaviour as e-Sword: a citation inside a commentary opens
+            # the verse in the main Bible pane of this workspace.
+            ref = reference_for_url(url.toString())
+            if ref is not None:
+                self.open_reference.emit(ref)
