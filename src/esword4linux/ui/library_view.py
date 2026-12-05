@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import base64
+from collections import OrderedDict
 import html as _html
+import re
 
 from PySide6.QtCore import QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QPixmap
@@ -21,9 +24,33 @@ from .rich_browser import RichBrowser
 from .theme import document_css_for
 
 MAX_ENTRIES = 3000
+# Decoded map pictures kept in memory per view (about 12 MB each).
+PICTURE_CACHE = 6
 LIST_MIN_WIDTH = 220
 DETAIL_MIN_WIDTH = 240
 HANDLE_WIDTH = 15
+
+def _qt_destroyed(widget) -> bool:
+    """True when the C++ side of `widget` is gone (its tab was closed)."""
+    try:
+        widget.objectName()
+    except RuntimeError:
+        return True
+    return False
+
+
+_DATA_PICTURE = re.compile(r'<img\b[^>]*src="data:image/[a-z+]+;base64,([A-Za-z0-9+/=]+)"', re.I)
+
+
+def _embedded_picture(html: str) -> bytes:
+    """First picture embedded in rendered HTML as a base64 data URI, or b""."""
+    match = _DATA_PICTURE.search(html)
+    if not match:
+        return b""
+    try:
+        return base64.b64decode(match.group(1), validate=True)
+    except (ValueError, TypeError):
+        return b""
 
 
 class LibraryView(QWidget):
@@ -38,6 +65,14 @@ class LibraryView(QWidget):
         self.settings = ctx.settings
         self.module_row = module
         self.mod = ctx.module(module)
+        # Modern picture atlases are `.refx` files classified as maps by
+        # structure; the map panel must appear for them too.
+        self._pictures = bool(self.mod and self.mod.kind == "maps")
+        # Decoded pictures by entry (bounded: a large atlas is browsed for a
+        # while) and the entries currently being decrypted in the background.
+        self._picture_pixmaps: "OrderedDict[str, QPixmap]" = OrderedDict()
+        self._picture_pending: str | None = None
+        self._current_ref: str | None = None
         self.initial_ref = initial_ref
         self._ref_bible_rel = (
             ref_bible_rel or self.settings.reference_bible
@@ -205,9 +240,9 @@ class LibraryView(QWidget):
         self.right_split.setMinimumWidth(DETAIL_MIN_WIDTH)
         self.right_split.addWidget(self.image_viewer)
         self.right_split.addWidget(self.detail)
-        self.right_split.setStretchFactor(0, 3 if self.mod and self.mod.structure == "maps" else 0)
+        self.right_split.setStretchFactor(0, 3 if self._pictures else 0)
         self.right_split.setStretchFactor(1, 1)
-        self.image_viewer.setVisible(bool(self.mod and self.mod.structure == "maps"))
+        self.image_viewer.setVisible(self._pictures)
         self._legend_visible = True
 
         self.left_dock = QWidget()
@@ -391,7 +426,7 @@ class LibraryView(QWidget):
         for ref, label in entries:
             # For maps/illustrations, show the pixel size next to the title
             # in the entry list.
-            if self.mod and self.mod.structure == "maps":
+            if self._pictures:
                 picture = self.mod.map_picture(ref)
                 if picture:
                     pixmap = QPixmap()
@@ -424,11 +459,115 @@ class LibraryView(QWidget):
         if current is None or self.mod is None:
             return
         ref = current.data(Qt.UserRole)
+        self._current_ref = ref
+        if self._pictures and self.mod.kind == "maps" and self.mod.structure not in ("maps",):
+            # Picture atlases store the image inside a huge entry: cached
+            # pictures swap instantly, the rest are decrypted and decoded in
+            # a worker that reports back to `_on_decoded_picture`.
+            if self._picture_pixmaps.get(ref) is not None:
+                self._show_picture(ref)
+                return
+            self._request_picture(ref)
+            return
         page = self.mod.page_by_ref(ref)
         if page is None:
             self.detail.setHtml(f'<p class="muted">{tr("lib.no_selection")}</p>')
             return
         self._show_page(page)
+
+    def _request_picture(self, ref: str) -> None:
+        """Decrypt and decode an atlas picture off the UI thread.
+
+        Both steps run in the worker: decryption (`entry_picture(full=True)`)
+        and the JPEG decode, which is where the cost is for a 2400x1800 map.
+        The worker returns an already decoded `QImage` (thread-safe); the UI
+        thread only turns it into a `QPixmap`, which is cheap.
+        """
+        path = (self.module_row or {}).get("path") or ""
+        runner = getattr(self.ctx, "run_auxiliary", None)
+        if not path or runner is None:
+            # Tests and the CLI context: synchronously, without a worker.
+            image = self._load_picture_image(self.mod, ref) if self.mod else None
+            if image is not None:
+                self._remember_picture(ref, QPixmap.fromImage(image))
+                self._show_picture(ref)
+            self._set_picture_state("")
+            return
+
+        self._picture_pending = ref
+        self._set_picture_state("loading")
+        runner(str(path), lambda mod: self._load_picture_image(mod, ref),
+               lambda image: self._on_decoded_picture(ref, image),
+               lambda _message: self._on_decoded_picture(ref, None))
+
+    def _on_decoded_picture(self, ref: str, image) -> None:
+        if ref != getattr(self, "_picture_pending", None):
+            return  # another entry was selected meanwhile
+        if _qt_destroyed(self):
+            return  # the tab was closed while the picture was decoding
+        self._set_picture_state("")
+        if image is None or image.isNull():
+            self._show_picture_error(ref)
+            return
+        self._remember_picture(ref, QPixmap.fromImage(image))
+        self._show_picture(ref)
+
+    def _show_picture_error(self, ref: str) -> None:
+        """The worker failed or the entry has no readable picture."""
+        self._set_picture_state("")
+        self.image_viewer.show()
+        self.map_toolbar.show()
+        self.image_viewer.set_pixmap(QPixmap(), ref)
+
+    def _set_picture_state(self, state: str) -> None:
+        if state == "loading":
+            self.image_viewer.set_loading(True)
+        else:
+            self.image_viewer.set_loading(False)
+
+    @staticmethod
+    def _load_picture_image(mod, ref: str):
+        """Worker step: decrypt the entry and decode the picture."""
+        from PySide6.QtCore import QByteArray
+        from PySide6.QtGui import QImage
+
+        picture = mod.entry_picture(ref, full=True) if mod is not None else b""
+        if not picture:
+            return None
+        image = QImage()
+        image.loadFromData(QByteArray(picture))
+        return image
+
+    def _remember_picture(self, ref: str, pixmap: QPixmap) -> None:
+        self._picture_pixmaps[ref] = pixmap
+        self._picture_pixmaps.move_to_end(ref)
+        while len(self._picture_pixmaps) > PICTURE_CACHE:
+            self._picture_pixmaps.popitem(last=False)
+
+    def showEvent(self, event) -> None:  # noqa: N802
+        """A background tab does not lose the picture it finished decoding."""
+        super().showEvent(event)
+        ref = getattr(self, "_current_ref", None)
+        if (ref is not None and self._pictures
+                and ref in self._picture_pixmaps
+                and not self.image_viewer.has_image()):
+            self._show_picture(ref)
+
+    def _show_picture(self, ref: str) -> None:
+        """Show a cached atlas picture (the image panel replaces the text)."""
+        pixmap = self._picture_pixmaps.get(ref)
+        if pixmap is None:
+            return
+        self.image_viewer.show()
+        self.map_toolbar.show()
+        self.image_viewer.set_pixmap(pixmap, ref)
+        css = document_css_for(self.settings)
+        self.detail.setHtml(
+            f"<style>{css}</style>"
+            f'<div class="entry-title">{_html.escape(ref)}</div>'
+        )
+        self.detail.setVisible(self._legend_visible)
+        self.detail.verticalScrollBar().setValue(0)
 
     def _show_page(self, page) -> None:
         css = document_css_for(self.settings)
@@ -439,11 +578,15 @@ class LibraryView(QWidget):
                 f'<p class="muted"><a href="ref:'
                 f'{_html.escape(page.title, quote=True)}">{tr("common.open")} →</a></p>'
             )
-        parts.append(link_references(to_rich(page.raw, hint=self.mod.stem if self.mod else "", codepages=self.mod.codepages if self.mod else None)))
-        is_maps = bool(self.mod and self.mod.structure == "maps")
+        body = link_references(to_rich(page.raw, hint=self.mod.stem if self.mod else "", codepages=self.mod.codepages if self.mod else None))
+        is_maps = self._pictures
         has_img = False
         if is_maps:
             pixmap = self.mod.map_picture(page.ref)
+            if not pixmap:
+                # `.refx` atlases keep the picture as a base64 data URI in the
+                # page text (the sanitizer already accepted it).
+                pixmap = _embedded_picture(body)
             self.image_viewer.show()
             self.map_toolbar.show()
             if pixmap:
@@ -460,6 +603,11 @@ class LibraryView(QWidget):
             self.image_viewer.hide()
             self.map_toolbar.hide()
             self.lbl_map_size.hide()
+        if has_img:
+            # The picture is in the map viewer; the detail shows only the
+            # title and any text/legend that follows it.
+            body = re.sub(r"<img\b[^>]*>", "", body)
+        parts.append(body)
         self.detail.setHtml("".join(parts))
         # The map legend (Details text) can be hidden with its button.
         # If there is no image, the detail must still be shown to display the
@@ -473,12 +621,12 @@ class LibraryView(QWidget):
     def _toggle_legend(self, checked: bool) -> None:
         """Hide or show the legend (Details text) of a map/illustration."""
         self._legend_visible = bool(checked)
-        if self.mod and self.mod.structure == "maps":
+        if self._pictures:
             self.detail.setVisible(self._legend_visible)
 
     def _on_image_size(self, text: str) -> None:
         """Show or hide the pixel size next to the Bible combo."""
-        if self.mod and self.mod.structure == "maps" and text:
+        if self._pictures and text:
             self.lbl_map_size.setText(text)
             self.lbl_map_size.show()
         else:

@@ -9,6 +9,7 @@ The module is never modified: it is opened with `mode=ro`.
 
 from __future__ import annotations
 
+import re
 import sqlite3
 import urllib.parse
 from dataclasses import dataclass
@@ -125,6 +126,8 @@ class EswordModule:
         if "Graphics" in t:
             return "maps"
         if "Reference" in t:
+            if self._reference_has_graphics():
+                return "reference_graphics"
             return "reference"
         if "Topics" in t:
             return "topic"
@@ -141,6 +144,20 @@ class EswordModule:
         if self.structure == "topic":
             return self._classify_topic()
         return KIND_BY_STRUCTURE.get(self.structure, "unknown")
+
+    def _reference_has_graphics(self) -> bool:
+        """Modern e-Sword atlases: `Details.Graphics = 1` and pictures in `Reference`.
+
+        They used to be classified as books, so the UI showed the raw
+        `<img src="data:image/…;base64,…">` text instead of the map.
+        """
+        if "Details" not in self.tables or "Content" not in self._columns("Reference"):
+            return False
+        try:
+            row = self.conn.execute("SELECT Graphics FROM Details LIMIT 1").fetchone()
+        except sqlite3.Error:
+            return False
+        return bool(row and row[0] in (1, "1", True))
 
     def _classify_reference(self) -> str:
         """Distinguish cross-references from books/treatises."""
@@ -243,7 +260,8 @@ class EswordModule:
         table = {
             "bible": "Bible", "commentary": None, "dictionary": "Dictionary",
             "lexicon": "Lexicon", "devotion": None, "topic": "Topics",
-            "reference": "Reference", "maps": "Graphics", "harmony": "Parts",
+            "reference": "Reference", "reference_graphics": None,
+            "maps": "Graphics", "harmony": "Parts",
         }.get(self.structure)
         if self.structure == "commentary":
             specs = self._comment_specs()
@@ -332,6 +350,7 @@ class EswordModule:
             "topic": "Topics",
             "maps": "Graphics",
             "reference": "Reference",
+            "reference_graphics": "Reference",
             "twm": "topics",
         }.get(self.structure)
         if not table or table not in self.tables:
@@ -565,6 +584,92 @@ class EswordModule:
                 raw=self._decode(row["Content"], "Reference", chapter), order=i,
             )
 
+    def _pages_reference_graphics(self) -> Iterator[Page]:
+        for i, row in enumerate(self._rows(
+            "SELECT Chapter, Content FROM Reference ORDER BY rowid"
+        )):
+            chapter = self._text_value(row["Chapter"])
+            yield Page(
+                ref=chapter, title=chapter,
+                raw=self._decode(row["Content"], "Reference", chapter), order=i,
+            )
+
+    def entry_picture(self, ref: str, full: bool = False) -> bytes:
+        """Picture of an entry stored in its text as an `<img>` data URI.
+
+        `page_by_ref` decrypts a whole entry; picture atlases (`.refx` with
+        `Details.Graphics = 1`) embed a multi-megabyte picture in the text, so
+        `full=False` decodes only the first part of the entry — enough to
+        reach the end of the data URI — and never decodes, sanitises or
+        renders the page. A cut progressive JPEG still decodes at its real
+        size, but **only its first band has data**: Qt draws the rest grey.
+        `full=True` decrypts the rest of the entry on demand, so callers must
+        keep that off the UI thread. Structures whose pictures live in a
+        `Picture` column (`maps`) should use `map_picture` instead.
+        """
+        query = {
+            "reference_graphics": ("SELECT Content FROM Reference WHERE Chapter=?",),
+            "topic": ("SELECT Notes FROM Topics WHERE Title=?",),
+        }.get(self.structure)
+        if query is None:
+            return b""
+        row = self.conn.execute(query[0], (ref,)).fetchone()
+        if not row or row[0] is None:
+            return b""
+        value = row[0]
+        column = "Content" if self.structure == "reference_graphics" else "Notes"
+        if not isinstance(value, (bytes, bytearray)):
+            return _decode_data_picture(str(value))
+        blob = bytes(value)
+        if not full:
+            # `is_encrypted_blob()` only means "bytes": some modules store the
+            # text as an unencrypted BLOB, where the short path has no
+            # SQLitePlus header and must fall back to the normal decode.
+            picture = _decode_data_picture(self._picture_text_prefix(blob))
+            if picture:
+                return picture
+        return _decode_data_picture(self._decode(blob, column, ref))
+
+    def _picture_text_prefix(self, blob: bytes) -> str:
+        """Decrypted text up to the end of the first data-URI picture.
+
+        The SQLitePlus header (first block) declares the zlib size; only the
+        ciphertext needed to inflate `_PICTURE_SCAN_BYTES` is decrypted, and
+        inflation stops as soon as the data URI is closed.
+        """
+        import zlib
+
+        from .sqliteplus import _derive_key
+        from .twofish import Twofish128
+
+        if len(blob) < 16:
+            return ""
+        tf = Twofish128(_derive_key(self.crypt_key))
+        plain = bytearray(tf.decrypt_block(blob[:16]))
+        if plain[4] != 0x1F:
+            return ""
+        compressed_size = plain[1] | (plain[2] << 8) | (plain[3] << 16)
+        zlib_end = 9 + max(compressed_size - 4, 0)
+        # Only the ciphertext needed for the scan budget is decrypted.
+        need = min(zlib_end, len(blob), _PICTURE_SCAN_BYTES)
+        need -= need % 16
+        while len(plain) < need:
+            plain += tf.decrypt_block(blob[len(plain):len(plain) + 16].ljust(16, b"\x00"))
+        d_obj = zlib.decompressobj()
+        payload = bytearray()
+        feed = bytes(plain)[9:min(zlib_end, len(plain))]
+        from ..text import decode_raw
+
+        try:
+            while feed and len(payload) < _PICTURE_SCAN_BYTES:
+                payload += d_obj.decompress(feed, _PICTURE_SCAN_BYTES)
+                feed = d_obj.unconsumed_tail
+                if _PICTURE_END_RE.search(payload) or d_obj.eof:
+                    break
+        except zlib.error:
+            return ""
+        return decode_raw(payload)
+
     def _pages_topic(self) -> Iterator[Page]:
         for i, row in enumerate(self._rows(
             "SELECT Title, Notes FROM Topics ORDER BY Title"
@@ -745,7 +850,7 @@ class EswordModule:
             return [(title, title) for title in titles[:limit]]
         table = {
             "dictionary": "Dictionary", "lexicon": "Lexicon", "topic": "Topics",
-            "reference": "Reference",
+            "reference": "Reference", "reference_graphics": "Reference",
         }.get(self.structure)
         if table:
             col = "Topic" if table in ("Dictionary", "Lexicon") else \
@@ -868,13 +973,17 @@ class EswordModule:
                     return None
                 return Page(ref=str(row["Topic"]), title=str(row["Topic"]),
                             raw=self._decode(row["Definition"], table, ref))
-            if self.structure == "reference":
+            if self.structure in ("reference", "reference_graphics"):
+                # Picture atlases are `Reference` too; without this branch the
+                # lookup fell through to `get_page()`, which decrypts every
+                # entry (EntryDialog and SearchView use this path).
                 row = self.conn.execute(
                     "SELECT Chapter, Content FROM Reference WHERE Chapter=?", (ref,)
                 ).fetchone()
                 if not row:
                     return None
-                return Page(ref=str(row["Chapter"]), title=str(row["Chapter"]),
+                title = self._text_value(row["Chapter"])
+                return Page(ref=title, title=title,
                             raw=self._decode(row["Content"], "Reference", ref))
             if self.structure == "topic":
                 row = self.conn.execute(
@@ -1171,6 +1280,37 @@ class EswordModule:
         return int(row[0] or 0)
 
 
+# `<img src="data:image/…;base64,…">` inside a stored entry (`bytes` pattern).
+# Wrapped base64 (e-Sword breaks the payload every 65 characters): blanks are
+# part of the group and removed before decoding.
+_DATA_URI_BYTES = re.compile(rb'data:image/[a-z+]+;base64,([A-Za-z0-9+/=\s]+)', re.I)
+# How much plaintext `entry_picture` prepares to reach a picture. With the
+# native backend (0.16 GB/s) this is a few milliseconds and usually covers
+# the whole data URI; with pure-Python Twofish (0.2 MB/s) it is a safety cap,
+# and the picture is only drawn up to the end of the URI (or its first band),
+# `full=True` replacing it later.
+_PICTURE_SCAN_BYTES = 4 * 1024 * 1024
+# The data URI ends at the closing quote of `src="data:image/…"`.
+_PICTURE_END_RE = re.compile(rb'data:image/[a-z+]+;base64,[A-Za-z0-9+/=\s]+"', re.I)
+
+
+
+def _decode_data_picture(text: str) -> bytes:
+    """Bytes of the first `<img src="data:image/…">` in *text*, or b""."""
+    import base64
+
+    match = _DATA_URI_BYTES.search(text.encode("utf-8", "replace"))
+    if not match:
+        return b""
+    payload = re.sub(rb"\s+", b"", match.group(1))
+    # The prefix may end mid-quantum (scan budget): keep whole 4-char groups.
+    payload = payload[: len(payload) // 4 * 4]
+    try:
+        return base64.b64decode(payload, validate=True)
+    except (ValueError, TypeError):
+        return b""
+
+
 KIND_BY_STRUCTURE = {
     "bible": "bible",
     "commentary": "commentary",
@@ -1182,5 +1322,6 @@ KIND_BY_STRUCTURE = {
     "harmony": "harmony",
     "maps": "maps",
     "reference": "reference",
+    "reference_graphics": "maps",
     "twm": "twm",
 }

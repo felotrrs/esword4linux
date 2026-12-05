@@ -177,6 +177,7 @@
   "role.unknown": "Other",
   "strong.default_label": "Default lexicon for bubbles",
   "menu.view.strong": "Default Strong lexicon",
+  "map.loading": "Loading map…",
   "tooltip.more_verses": "… (+{n} verses)",
   "tooltip.strong_more": "(full entry: click the Strong number)",
   "lib.hide_list": "Hide term list",

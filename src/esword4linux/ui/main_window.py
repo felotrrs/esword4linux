@@ -21,6 +21,7 @@ from ..config import asset
 from ..core.books import Reference, parse_reference
 from ..core.catalog import KIND_ORDER, Catalog
 from ..core.context import AppContext
+from ..core.esword.module import EswordModule
 from ..core.indexer import Indexer
 from ..core.store import ContentStore
 from ..i18n import tr
@@ -81,7 +82,9 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.ctx = ctx
         self.settings = ctx.settings
+        ctx.run_auxiliary = self.run_auxiliary
         self._worker: Worker | None = None
+        self._aux_workers: list[Worker] = []
         self._workspaces: list[Workspace] = []
         self._closing = False
         self._sidebar_width = 290
@@ -570,6 +573,14 @@ class MainWindow(QMainWindow):
         if self._worker and self._worker.isRunning():
             self._worker.requestInterruption()
             self._worker.wait(3000)
+        # Auxiliary workers (map pictures) must not outlive the widgets that
+        # receive their results: interrupt, wait, and forget them.
+        for worker in list(self._aux_workers):
+            if worker.isRunning():
+                worker.requestInterruption()
+                worker.wait(3000)
+            worker.deleteLater()
+        self._aux_workers.clear()
         # The search view owns a background worker for its filter lists; it
         # must be stopped before the widgets are destroyed.
         self.search.shutdown()
@@ -874,6 +885,39 @@ class MainWindow(QMainWindow):
         self._worker = worker
         self.sidebar.setEnabled(False)
         worker.finished.connect(self._worker_finished)
+        worker.start()
+
+    def run_auxiliary(self, path: str, fn, on_done, on_failed=None) -> None:
+        """Run `fn(module)` on a background thread that opens `path` itself.
+
+        Used for slow on-demand work (decrypting a full picture atlas
+        entry, decoding its JPEG) so the UI thread — and the foreground
+        module — keep working. The return value is queued to `on_done` on the
+        UI thread; any heavy step belongs inside `fn`, which already runs
+        where it does not block painting. `on_failed(message)` is called on
+        the UI thread when the task raises, so callers can show an error
+        instead of leaving the view unchanged.
+        """
+        def task(_progress):
+            if self._closing:
+                return None
+            with EswordModule(path) as mod:
+                return fn(mod)
+
+        worker = Worker(task, self)
+        worker.done.connect(on_done)
+        if on_failed is not None:
+            worker.failed.connect(on_failed)
+        # Keep a Python reference so the thread is not garbage-collected
+        # while it is still emitting its result.
+        self._aux_workers.append(worker)
+
+        def finished():
+            if worker in self._aux_workers:
+                self._aux_workers.remove(worker)
+            worker.deleteLater()
+
+        worker.finished.connect(finished)
         worker.start()
 
     def _worker_finished(self) -> None:

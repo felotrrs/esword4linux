@@ -177,6 +177,7 @@
   "role.unknown": "Otro",
   "strong.default_label": "Léxico predeterminado de las burbujas",
   "menu.view.strong": "Léxico Strong predeterminado",
+  "map.loading": "Cargando mapa…",
   "tooltip.more_verses": "… (+{n} versículos)",
   "tooltip.strong_more": "(entrada completa al pulsar el número Strong)",
   "lib.hide_list": "Ocultar lista de términos",
