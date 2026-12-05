@@ -435,7 +435,7 @@ class Catalog:
         Only for readable modules: decrypting every encrypted one just for this
         would cost more than it contributes.
         """
-        if mod.encrypted or mod.structure in ("maps", "unknown", "twm"):
+        if mod.encrypted or mod.structure in ("maps", "reference_graphics", "unknown", "twm"):
             return ""
         from .text import to_plain
 

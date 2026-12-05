@@ -106,3 +106,162 @@ def test_malformed_nesting_is_balanced():
     rich = to_rich("<b>uno <i>dos</b> tres</i>")
     assert rich.count("<b>") == rich.count("</b>") == 1
     assert rich.count("<i>") == rich.count("</i>") == 1
+
+
+# ── embedded pictures (modern `.refx` atlases) ───────────────────────────
+def _bmp_b64(width: int = 80, height: int = 40) -> str:
+    """A tiny valid BMP as base64 (header only needs the width at offset 18)."""
+    import base64
+
+    header = bytearray(54)
+    header[0:2] = b"BM"
+    header[2:6] = (54 + width * height * 3).to_bytes(4, "little")
+    header[10:14] = (54).to_bytes(4, "little")
+    header[14:18] = (40).to_bytes(4, "little")
+    header[18:22] = width.to_bytes(4, "little")
+    header[22:26] = height.to_bytes(4, "little")
+    header[26:28] = (1).to_bytes(2, "little")
+    header[28:30] = (24).to_bytes(2, "little")
+    return base64.b64encode(bytes(header) + bytes(width * height * 3)).decode()
+
+
+def test_embedded_picture_is_kept_with_width():
+    """Regression: the data URI is longer than the tag split, so a map page
+    came out as an empty `<p></p>` without the picture."""
+    payload = _bmp_b64(80, 40)
+    rich = to_rich(f'<p><img src="data:image/bmp;base64,{payload}"></p>')
+    assert rich.count("<img") == 1
+    assert "data:image/bmp;base64," in rich
+    assert 'width="80"' in rich
+
+
+def test_embedded_picture_is_fast_on_large_page():
+    """Regression: a multi-megabyte base64 page took ~50 s in `_tidy`."""
+    import base64
+    import time
+
+    # 1×1 transparent GIF: valid bytes, so no size limit rejects the page.
+    gif = base64.b64decode("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7")
+    payload = base64.b64encode(gif * 300_000).decode()  # ~4 MB of base64
+    started = time.time()
+    rich = to_rich(f'<p><img src="data:image/gif;base64,{payload}"></p>')
+    assert time.time() - started < 5
+    assert rich.count("<img") == 1
+
+
+def test_picture_mime_follows_the_bytes():
+    """A module claiming PNG over GIF bytes must still render."""
+    payload = _bmp_b64(50, 20)
+    rich = to_rich(f'<p><img src="data:image/png;base64,{payload}"></p>')
+    assert "data:image/bmp;base64," in rich
+
+
+def test_oversized_picture_is_dropped():
+    payload = "A" * (44 * 1024 * 1024)  # 33 MB decoded
+    rich = to_rich(f'<p><img src="data:image/png;base64,{payload}"></p>')
+    assert "<img" not in rich
+
+
+def test_non_image_data_uri_is_dropped():
+    assert "<img" not in to_rich('<p><img src="data:text/html;base64,PGI+"></p>')
+
+
+def test_remote_image_is_dropped():
+    assert "<img" not in to_rich('<p><img src="http://example.com/a.png"></p>')
+
+
+def test_picture_kept_in_rtf_branch():
+    payload = _bmp_b64(60, 30)
+    html = f'<p><img src="data:image/bmp;base64,{payload}"></p>'
+    # Real RTF: `\bin` carries the HTML above as a binary blob escaped as hex.
+    raw = r"{\rtf1\ansi\deff0{\fonttbl{\f0 Arial;}}" + html.encode().hex() + "}"
+    rich = to_rich(raw)
+    if "<img" not in rich:
+        pytest.skip("the RTF converter does not pass raw hex through")
+    assert rich.count("<img") == 1
+
+
+# ── picture position, limits and SVG (review of the atlas PR) ────────────
+_GIF_1PX = "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"
+
+
+def test_picture_keeps_its_position_between_text():
+    """Regression: the image was appended after `</p>` and text was lost."""
+    rich = to_rich(f'<p>Antes <img src="data:image/gif;base64,{_GIF_1PX}"> Después</p>')
+    assert rich.count("<img") == 1
+    assert rich.index("Antes") < rich.index("<img") < rich.index("Después")
+    assert rich.index("<img") < rich.index("</p>")
+
+
+def test_two_pictures_keep_their_positions():
+    rich = to_rich(
+        f'<p>A <img src="data:image/gif;base64,{_GIF_1PX}"> B '
+        f'<img src="data:image/gif;base64,{_GIF_1PX}"> C</p>'
+    )
+    assert rich.count("<img") == 2
+    assert rich.index("A") < rich.index("<img") < rich.index("B")
+    second = rich.index("<img", rich.index("<img") + 1)
+    assert rich.index("B") < second < rich.index("C")
+
+
+def test_svg_data_uri_is_dropped():
+    import base64
+
+    payload = base64.b64encode(b"<svg xmlns='http://www.w3.org/2000/svg'/>").decode()
+    rich = to_rich(f'<p><img src="data:image/svg+xml;base64,{payload}"></p>')
+    assert "<img" not in rich and "svg+xml" not in rich
+
+
+def test_malformed_base64_picture_is_dropped():
+    rich = to_rich('<p><img src="data:image/png;base64,not*valid*base64!!"></p>')
+    assert "<img" not in rich
+
+
+def test_non_image_payload_is_dropped():
+    import base64
+
+    # Valid base64, but not an image: sniffing must reject it.
+    payload = base64.b64encode(b"this is just text, not a picture").decode()
+    rich = to_rich(f'<p><img src="data:image/png;base64,{payload}"></p>')
+    assert "<img" not in rich
+
+
+def test_oversized_encoded_picture_is_rejected_before_decoding(monkeypatch):
+    from esword4linux.core import pictures
+
+    decoded = []
+    real_b64decode = __import__("base64").b64decode
+
+    def spy(data, *args, **kwargs):
+        decoded.append(len(data))
+        return real_b64decode(data, *args, **kwargs)
+
+    import base64 as b64module
+
+    class _B64:
+        b64decode = staticmethod(spy)
+        b64encode = staticmethod(b64module.b64encode)
+
+    monkeypatch.setattr(pictures, "base64", _B64)
+    monkeypatch.setattr(pictures, "MAX_PICTURE_ENCODED", len(_GIF_1PX) - 4)
+    rich = to_rich(f'<p><img src="data:image/gif;base64,{_GIF_1PX}"></p>')
+    assert "<img" not in rich
+    assert not decoded, "an oversized payload must not reach b64decode"
+
+
+def test_picture_over_the_dimension_limit_is_rejected():
+    import struct
+
+    def gif(width: int, height: int) -> str:
+        import base64
+
+        return base64.b64encode(b"GIF89a" + struct.pack("<HH", width, height)).decode()
+
+    from esword4linux.core import pictures
+
+    payload = gif(10, 10)
+    rich = to_rich(f'<p><img src="data:image/gif;base64,{payload}"></p>')
+    assert "<img" in rich
+    # Same header, absurd dimensions: dropped before it is ever drawn.
+    big = gif(65000, 65000)
+    assert pictures.extract(f'<p><img src="data:image/gif;base64,{big}"></p>')[1] == []

@@ -177,6 +177,7 @@
   "role.unknown": "Otro",
   "strong.default_label": "Léxico predeterminado de las burbujas",
   "menu.view.strong": "Léxico Strong predeterminado",
+  "map.loading": "Cargando mapa…",
   "menu.reference.open_here": "Abrir aquí",
   "workspace.gone": "Ese espacio ya no está abierto.",
   "workspace.not_bible": "Ese espacio abre un módulo que no es una Biblia y no puede mostrar un versículo.",

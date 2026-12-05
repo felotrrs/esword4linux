@@ -25,6 +25,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ..i18n import tr
+
 ZOOM_IN = 1.25
 ZOOM_OUT = 0.8
 MIN_ZOOM = 0.1
@@ -98,12 +100,22 @@ class ImageViewer(QWidget):
         if not pixmap.isNull():
             self.image_size.emit(f"{pixmap.width()} × {pixmap.height()} px")
             self.lbl_info.setText(f"{pixmap.width()} × {pixmap.height()} px")
-            # Fit to window once the widget has its real size.
-            QTimer.singleShot(0, self.fit_to_window)
+            # Fit to window once the widget has its real size. A timer
+            # connected to a bound method is cancelled when the widget dies,
+            # unlike `singleShot(fn)`, which would run on a deleted item.
+            QTimer.singleShot(0, self, self.fit_to_window)
         else:
             self.image_size.emit("")
             self.lbl_info.hide()
             self.zoom_changed.emit(self._scale)
+
+    def set_loading(self, loading: bool) -> None:
+        """Show that the picture is being decrypted and decoded."""
+        if loading:
+            self.lbl_info.setText(tr("map.loading"))
+            self.lbl_info.show()
+        else:
+            self.lbl_info.setText("")
 
     def set_image_bytes(self, data: bytes, title: str | None = None) -> bool:
         """Load an image from bytes (PNG/JPEG/GIF...). Returns whether it succeeded."""

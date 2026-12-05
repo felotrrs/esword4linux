@@ -177,6 +177,7 @@
   "role.unknown": "Other",
   "strong.default_label": "Default lexicon for bubbles",
   "menu.view.strong": "Default Strong lexicon",
+  "map.loading": "Loading map…",
   "menu.reference.open_here": "Open here",
   "workspace.gone": "That workspace is no longer open.",
   "workspace.not_bible": "That workspace opens a non-Bible module and cannot show a verse.",

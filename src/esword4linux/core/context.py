@@ -26,6 +26,9 @@ class AppContext:
         self.strong = StrongIndex(self)
         self.refs = RefResolver(self)
         self._open: "OrderedDict[int, EswordModule]" = OrderedDict()
+        # Set by `MainWindow`: runs a slow call on a background thread that
+        # opens its own module (see `ui/tasks.py:Worker`).
+        self.run_auxiliary = None
 
     # ── modules ──────────────────────────────────────────────────────────
     def module(self, module: int | dict) -> EswordModule | None:

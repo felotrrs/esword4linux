@@ -19,6 +19,7 @@ from __future__ import annotations
 import html as _html
 import re
 
+from .pictures import extract as _extract_pictures, restore as _restore_pictures
 from .esword.font_codepages import font_codepages_for
 from .esword.legacy_translit import apply_transliteration, transliteration_for
 from .esword.rtf import _is_html, _is_rtf, _strip_html, rtf_to_rich_text, rtf_to_text
@@ -119,6 +120,10 @@ def is_markup(text: str) -> bool:
     """True if the content carries real HTML or e-Sword pseudo-tags."""
     if not text:
         return False
+    # `<` is the one character every markup form starts with, so content
+    # without it (plain text, even megabytes of base64) is settled at once.
+    if "<" not in text:
+        return False
     return bool(_is_html(text) or _PSEUDO_RE.search(text) or _NUM_RE.search(text))
 
 
@@ -129,10 +134,12 @@ def decode_raw(raw) -> str:
     if isinstance(raw, (bytes, bytearray)):
         data = bytes(raw)
         # UTF-16LE without BOM: many null bytes at odd positions
-        # (typical of legacy e-Sword titles).
-        if len(data) >= 2 and data[1] == 0 and sum(
-            1 for b in data[::2] if b != 0
-        ) > len(data) // 4:
+        # (typical of legacy e-Sword titles). Only a sample is examined: this
+        # runs over every page, including multi-megabyte picture atlases.
+        sample = data[:512]
+        if len(data) >= 2 and len(sample) >= 2 and sample[1] == 0 and sum(
+            1 for b in sample[::2] if b != 0
+        ) > len(sample) // 4:
             try:
                 return data.decode("utf-16-le")
             except UnicodeDecodeError:
@@ -199,7 +206,10 @@ def _filter_style(style: str) -> str:
 
 _SAFE_SCHEMES = ("ref:", "strong:", "note:", "http://", "https://")
 
-
+# Embedded images: modern e-Sword modules (e.g. atlases shipped as `.refx`)
+# store the whole picture as a base64 data URI inside `<img>`. QTextDocument
+# renders a data URI of an image Qt can read; any other scheme (`file:`,
+# `http:`…) is still dropped by the sanitizer.
 def _ref_tag(match: re.Match) -> str:
     inner = match.group(1).strip()
     if "<" in inner:
@@ -233,6 +243,9 @@ def _sanitize(html: str) -> str:
     # list («Ex. 4:14, 27-30»), several links are generated so that each
     # sub-reference has its own bubble.
     html = re.sub(r"(?is)<ref>(.*?)</ref>", _ref_tag, html)
+    # Pictures are replaced by placeholders before the spec loop; they come
+    # back in place in `to_rich`. A tag split can never cut a placeholder.
+    html, pictures = _extract_pictures(html)
     out: list[str] = []
     open_tags: list[str] = []
     block_tags = {"p", "div", "li", "blockquote", "h1", "h2", "h3", "h4", "h5", "h6",
@@ -283,17 +296,111 @@ def _sanitize(html: str) -> str:
         else:
             open_tags.append(name)
             out.append(f"<{name}{attrs}>")
+    return _restore_pictures("".join(out), pictures)
+
+
+# Runs are collapsed with a linear scanner, never with a repeated-group regex:
+# `(?:\s*<br\s*/?>){3,}` starts a candidate at every space of a multi-megabyte
+# base64 payload and turns validation quadratic.
+_ANY_P = re.compile(r"<p[^>]{0,400}>", re.I)
+
+
+_BR_ONE = re.compile(r"<br\s*/?>\s*", re.I)
+
+
+def _collapse_br_runs(html: str) -> str:
+    """Three or more consecutive `<br>` (with their blanks) → two.
+
+    Linear: each `<br` starts at most one run check, so neither a long run
+    nor a long stretch without `<br>` is rescanned.
+    """
+    if "<br" not in html:
+        return html
+    out: list[str] = []
+    last = 0
+    pos = 0
+    n = len(html)
+    while True:
+        idx = html.find("<br", pos)
+        if idx < 0:
+            break
+        run_start = idx
+        while run_start > last and html[run_start - 1] in " \t\r\n":
+            run_start -= 1
+        cur = idx
+        count = 0
+        while count < 600:
+            m = _BR_ONE.match(html, cur)
+            if not m:
+                break
+            cur = m.end()
+            count += 1
+        if count >= 3:
+            out.append(html[last:run_start])
+            out.append("<br><br>")
+            last = cur
+        pos = max(cur, idx + 3)
+    out.append(html[last:])
     return "".join(out)
 
 
-_BR_RUN = re.compile(r"(?:\s*<br\s*/?>\s*){3,}", re.I)
-_EMPTY_P = re.compile(r"(?:<p[^>]*>\s*(?:&nbsp;|\s)*</p>\s*){2,}", re.I)
+def _is_empty_p_span(html: str, start: int) -> int:
+    """End of an empty `<p …></p>` run at *start* (2 or more), or 0.
+
+    Hand-rolled linear scan: the matching regex was quadratic session data
+    (the engine starts a candidate at every `<p`, so a paragraph holding
+    megabytes of base64 was scanned once per character).
+    """
+    pos = start
+    count = 0
+    n = len(html)
+    while count < 600:
+        m = _ANY_P.match(html, pos)
+        if not m:
+            break
+        pos = m.end()
+        while pos < n and html[pos] in " \t\r\n":
+            pos += 1
+        if html.startswith("&nbsp;", pos):
+            pos += 6
+            while pos < n and html[pos] in " \t\r\n":
+                pos += 1
+        if not html.startswith("</p>", pos):
+            return 0
+        pos += 4
+        while pos < n and html[pos] in " \t\r\n":
+            pos += 1
+        count += 1
+    return pos if count >= 2 else 0
 
 
-def _tidy(html: str) -> str:
-    """Collapses the vertical padding that e-Sword RTF leaves between sections."""
-    html = _BR_RUN.sub("<br><br>", html)
-    html = _EMPTY_P.sub("", html)
+def _collapse_empty_p(html: str) -> str:
+    if "<p" not in html:
+        return html
+    out: list[str] = []
+    last = 0
+    pos = 0
+    while True:
+        idx = html.find("<p", pos)
+        if idx < 0:
+            break
+        end = _is_empty_p_span(html, idx)
+        if end:
+            out.append(html[last:idx])
+            last = end
+        pos = idx + 2
+    out.append(html[last:])
+    return "".join(out)
+
+
+def _tidy_html(html: str) -> str:
+    """Collapses the vertical padding that e-Sword RTF leaves between sections.
+
+    Runs before the picture placeholders are turned back into `<img>` tags, so
+    the block-level scans never walk a base64 payload.
+    """
+    html = _collapse_br_runs(html)
+    html = _collapse_empty_p(html)
     return html.strip()
 
 
@@ -304,15 +411,18 @@ def to_rich(raw, hint: str = "", codepages: dict | None = None) -> str:
         return ""
     cp = codepages if codepages is not None else _codepages(hint)
     if starts_with_html(s):
-        return _tidy(_sanitize(_convert_pseudo(_legacy(s, hint))))
+        html = _sanitize(_convert_pseudo(_legacy(s, hint)))
+        return _tidy_html(html)
     if _is_rtf(s):
         rich = rtf_to_rich_text(s, codepages=cp)
         if rich:
-            return _tidy(_sanitize(_convert_pseudo(rich)))
+            html = _sanitize(_convert_pseudo(rich))
+            return _tidy_html(html)
         plain = _legacy(rtf_to_text(s, codepages=cp), hint)
         return _html.escape(_collapse(plain)).replace("\n", "<br>")
     if is_markup(s):
-        return _tidy(_sanitize(_convert_pseudo(_legacy(s, hint))))
+        html = _sanitize(_convert_pseudo(_legacy(s, hint)))
+        return _tidy_html(html)
     return _html.escape(_legacy(s, hint)).replace("\n", "<br>")
 
 
