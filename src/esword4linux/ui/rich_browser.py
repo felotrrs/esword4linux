@@ -15,13 +15,22 @@ import html as _html
 import re
 import weakref
 
-from PySide6.QtCore import QPoint, Qt, QTimer
+from PySide6.QtCore import QPoint, Qt, QTimer, Signal
 from PySide6.QtGui import QTextCursor
-from PySide6.QtWidgets import QTextBrowser
+from PySide6.QtWidgets import QMenu, QTextBrowser
 
+from ..core.reflinks import reference_for_url
+from ..i18n import tr
 from .tooltip import TipBubble
 
 RESOLVABLE = ("strong:", "ref:", "note:", "hit:", "#")
+def is_reference_href(href: str) -> bool:
+    """True when the href really parses as a reference.
+
+    A malformed ``ref:`` link keeps the stock menu instead of offering an
+    action that would silently do nothing.
+    """
+    return reference_for_url(href) is not None
 HOVER_MS = 150
 
 _ANCHOR_RE = re.compile(r"(<a\b[^>]*>)", re.I)
@@ -31,6 +40,11 @@ _TITLE_RE = re.compile(r"""\s+title\s*=\s*(["\'])(.*?)\1""", re.I | re.S)
 
 class RichBrowser(QTextBrowser):
     _instances: weakref.WeakSet = weakref.WeakSet()
+    # Middle click on an anchor (href): open it without leaving the view.
+    anchor_middle_clicked = Signal(str)
+    # A reference chosen from the right-click menu: (href, target) where target
+    # is "current", "new" or a workspace id from `set_open_targets`.
+    anchor_target_chosen = Signal(str, object)
 
     def __init__(self, resolver=None, parent=None):
         super().__init__(parent)
@@ -40,6 +54,7 @@ class RichBrowser(QTextBrowser):
         self._titles: dict[str, str] = {}
         self._hover_href = ""
         self._hover_pos = QPoint()
+        self._open_targets: list[tuple[int, str]] = []
         self._bubble = TipBubble()
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
@@ -114,7 +129,51 @@ class RichBrowser(QTextBrowser):
     def mousePressEvent(self, event) -> None:  # noqa: N802
         self._timer.stop()
         self._bubble.hide()
+        if event.button() == Qt.MouseButton.MiddleButton:
+            href, _title = self.anchor_info(event.position().toPoint())
+            if href:
+                self.anchor_middle_clicked.emit(href)
+                event.accept()
+                return
         super().mousePressEvent(event)
+
+    def set_open_targets(self, targets: list[tuple[str, str]]) -> None:
+        """Workspaces offered by the reference context menu (id, label)."""
+        self._open_targets = list(targets)
+
+    def contextMenuEvent(self, event) -> None:  # noqa: N802
+        href, _title = self.anchor_info(event.pos())
+        if not href or not is_reference_href(href):
+            # Not a reference: keep the standard menu (Copy, Select All…).
+            super().contextMenuEvent(event)
+            return
+        menu = QMenu(self)
+        standard = self.createStandardContextMenu()
+        # Keep every stock entry (Copy, Copy Link Location, Select All…).
+        # The first three are not Copy/Select All: Qt inserts a separator and
+        # "Copy Link Location" when the click is over a link, so a slice
+        # silently dropped Select All.
+        for action in standard.actions():
+            if action.isSeparator():
+                continue
+            menu.addAction(action)
+        menu.addSeparator()
+        open_here = menu.addAction(tr("menu.reference.open_here"))
+        new_here = menu.addAction(tr("menu.reference.open_new_workspace"))
+        by_action = {}
+        if getattr(self, "_open_targets", None):
+            sub = menu.addMenu(tr("menu.reference.open_in_workspace"))
+            for ws_id, label in self._open_targets:
+                by_action[sub.addAction(label)] = ws_id
+        chosen = menu.exec(event.globalPos())
+        if chosen is None:
+            return
+        if chosen is open_here:
+            self.anchor_target_chosen.emit(href, "current")
+        elif chosen is new_here:
+            self.anchor_target_chosen.emit(href, "new")
+        elif chosen in by_action:
+            self.anchor_target_chosen.emit(href, by_action[chosen])
 
     def wheelEvent(self, event) -> None:  # noqa: N802
         self._bubble.hide()

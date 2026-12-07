@@ -14,7 +14,7 @@ from __future__ import annotations
 import html as _html
 import re
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, QUrl, Signal
 from PySide6.QtGui import (
     QAction, QCursor, QGuiApplication, QIntValidator,
 )
@@ -24,11 +24,12 @@ from PySide6.QtWidgets import (
     QStackedWidget, QToolButton, QToolTip, QVBoxLayout, QWidget,
 )
 
-from ..core.books import Reference, book_name, parse_reference
+from ..core.books import Reference, book_name
 from ..core.commentary import best_commentary
 from ..core.compare_reader import build_compare_table
 from ..core.context import AppContext
 from ..core.refchain import parse_reference_chain
+from ..core.reflinks import reference_for_url
 from ..core.text import snippet, to_plain, to_rich
 from ..i18n import tr
 from .bible_combo import fill_bible_combo
@@ -36,6 +37,7 @@ from .citation_pane import CitationPane
 from .commentary_pane import CommentaryPane
 from .compare_view import CompareView
 from .flow_layout import FlowLayout
+from .reference_actions import wire_all
 from .rich_browser import RichBrowser
 from .strong_pane import StrongPane
 from .theme import document_css_for, palette
@@ -54,6 +56,8 @@ class BiblePane(QWidget):
     reference_changed = Signal(str)
     open_module = Signal(int, str)
     search_requested = Signal(str)
+    # A reference and where to open it: "current", "new" or a workspace id.
+    reference_target = Signal(object, object)
     main_changed = Signal(str)          # rel_path of the main Bible
 
     def __init__(self, ctx: AppContext, parent=None):
@@ -95,9 +99,11 @@ class BiblePane(QWidget):
         self.citations = CitationPane(self.ctx)
         self.citations.btn_hide.hide()
         self.citations.open_reference.connect(self._open_citation_reference)
+        self.citations.reference_target.connect(self.reference_target)
         self.compare_view = CompareView(
             self.settings, resolver=self._resolve_tooltip
         )
+        self.compare_view.reference_target.connect(self.reference_target)
         self.compare_view.remove_requested.connect(self._remove_compare_column)
         self.compare_view.verse_clicked.connect(self._select_compare_verse)
         self.compare_view.add_requested.connect(
@@ -119,8 +125,11 @@ class BiblePane(QWidget):
         self.commentary.module_changed.connect(self._on_commentary_changed)
         self.strong = StrongPane(self.ctx)
         self.strong.open_module.connect(self.open_module)
+        self.strong.reference_target.connect(self.reference_target)
+        # A citation in a lexicon entry opens in the main pane.
         self.strong.open_reference.connect(self._open_citation_reference)
         self.strong.lexicon_changed.connect(self._on_strong_changed)
+        self._wire_reference_actions(self.commentary.browser)
 
         self.bottom = QStackedWidget()
         self.bottom.addWidget(self.commentary)
@@ -234,8 +243,27 @@ class BiblePane(QWidget):
         b.setOpenLinks(False)
         b.setOpenExternalLinks(False)
         b.anchorClicked.connect(self._on_anchor)
+        self._wire_reference_actions(b)
         b.document().setDefaultStyleSheet(self._css())
         return b
+
+    def _wire_reference_actions(self, browser: RichBrowser) -> None:
+        """Middle click and the reference menu for one of this pane's browsers.
+
+        `_make_browser` only covers the main text; the commentary and Strong
+        panes own their browsers, so they are wired here too. All of them go
+        through the same helper, so no pane can miss one of the actions.
+        """
+        wire_all([browser], lambda ref, target: self.reference_target.emit(ref, target))
+
+    def set_open_targets(self, targets) -> None:
+        """Workspaces offered by the reference menus of this pane's browsers."""
+        for browser in (self.primary, getattr(self, "secondary", None),
+                        self.commentary.browser, self.strong.browser):
+            if browser is not None and hasattr(browser, "set_open_targets"):
+                browser.set_open_targets(targets)
+        self.citations.set_open_targets(targets)
+        self.compare_view.set_open_targets(targets)
 
     @staticmethod
     def _center(browser) -> QWidget:
@@ -766,12 +794,29 @@ class BiblePane(QWidget):
                     return None
         return ref
 
-    def _open_citation_reference(self, ref: Reference) -> None:
+    def can_navigate(self, ref: Reference) -> bool:
+        """True when this Bible can open `ref` without clamping it."""
+        return self._validated_citation_target(ref) is not None
+
+    def navigate_reference(self, ref: Reference, *,
+                           exit_citation_mode: bool = True) -> bool:
+        """Open `ref` only if it exists here; return whether it moved.
+
+        Every surface (left click, middle click, context menu, sidebar and
+        search) uses this entry point, so none of them can silently land on a
+        different book or chapter. The citation-chain box keeps its own mode
+        while it navigates, hence the optional flag.
+        """
         target = self._validated_citation_target(ref)
         if target is None:
-            return
-        self._exit_citation_mode()
+            return False
+        if exit_citation_mode:
+            self._exit_citation_mode()
         self.navigate(target)
+        return True
+
+    def _open_citation_reference(self, ref: Reference) -> None:
+        self.navigate_reference(ref)
 
     def _show_citations(self) -> None:
         self.citation_input.setCursorPosition(0)
@@ -784,18 +829,21 @@ class BiblePane(QWidget):
         self.citations.show_chain(result.refs, mod)
         self._set_citation_mode(True)
         self.primary_stack.setCurrentWidget(self.citations)
-        if not result.refs:
+        if mod is None or not result.refs:
+            # Without an active Bible there is nothing to navigate; leave the
+            # current reference untouched and show the pane's own message.
             return
-        ref = result.refs[0]
-        self._current = ref
-        self._loading = True
-        idx = self.book.findData(ref.book)
-        if idx >= 0:
-            self.book.setCurrentIndex(idx)
-        self._sync_chapter_bounds()
-        self.chapter.setText(str(ref.chapter))
-        self._loading = False
-        self.reload(anchor=ref.verse)
+        first_valid = next(
+            (ref for ref in result.refs
+             if self._validated_citation_target(ref) is not None),
+            None,
+        )
+        if first_valid is None:
+            # Every requested passage is missing: keep them listed as missing
+            # instead of silently clamping to a different chapter or verse.
+            return
+        if not self.navigate_reference(first_valid, exit_citation_mode=False):
+            return
         self.primary_stack.setCurrentWidget(self.citations)
 
     # ── resource navigation ──────────────────────────────────────────────
@@ -976,9 +1024,9 @@ class BiblePane(QWidget):
         elif scheme == "strong":
             self._show_strong(text[len("strong:"):])
         elif scheme == "ref":
-            target = parse_reference(url.path() or text[4:])
+            target = reference_for_url(text)
             if target:
-                self.navigate(target)
+                self.navigate_reference(target)
 
     def _verse_menu(self, verse: int) -> None:
         if not verse:

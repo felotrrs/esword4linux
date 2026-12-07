@@ -24,6 +24,8 @@ class Workspace(QWidget):
     open_module = Signal(int, str)
     search_requested = Signal(str)
     reference_requested = Signal(str)
+    # (Reference, target) where target is "current", "new" or a workspace id.
+    reference_target = Signal(object, object)
 
     def __init__(self, ctx: AppContext, name: str, color: str, parent=None):
         super().__init__(parent)
@@ -48,6 +50,7 @@ class Workspace(QWidget):
         self.bible.reference_changed.connect(self.reference_changed)
         self.bible.open_module.connect(self.open_module)
         self.bible.search_requested.connect(self.search_requested)
+        self.bible.reference_target.connect(self.reference_target)
         self.stack.addWidget(self.bible)
 
         self.placeholder = QWidget()
@@ -89,6 +92,11 @@ class Workspace(QWidget):
         self._library = LibraryView(self.ctx, row, initial_ref=ref,
                                     ref_bible_rel=self._ref_bible_rel or "")
         self._library.open_reference.connect(self.reference_requested)
+        library_target = getattr(self._library, "reference_target", None)
+        if library_target is not None:
+            library_target.connect(
+                lambda ref, target: self.reference_target.emit(ref, target)
+            )
         self._library.ref_bible_changed.connect(self.set_ref_bible_rel)
         self.stack.addWidget(self._library)
         self.stack.setCurrentWidget(self._library)
@@ -177,6 +185,12 @@ class Workspace(QWidget):
                 self.bible.set_split_sizes((int(split[0]), int(split[1])))
 
     # ── theme ────────────────────────────────────────────────────────────
+    def set_open_targets(self, targets) -> None:
+        """Workspaces offered by the reference menus of this workspace."""
+        self.bible.set_open_targets(targets)
+        if self._library is not None and hasattr(self._library, "set_open_targets"):
+            self._library.set_open_targets(targets)
+
     def reload_theme(self) -> None:
         self.bible.reload_theme()
         if self._library is not None:

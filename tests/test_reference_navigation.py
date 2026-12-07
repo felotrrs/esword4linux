@@ -29,6 +29,7 @@ from esword4linux.core.books import Reference, parse_reference
 from esword4linux.core.catalog import Catalog
 from esword4linux.core.context import AppContext
 from esword4linux.core.reflinks import reference_for_url
+from esword4linux.i18n import tr
 
 
 def _app():
@@ -428,3 +429,78 @@ def test_bible_pane_ignores_non_reference_scheme(tmp_path):
     pane.commentary._on_anchor(QUrl("strong:G2316"))
 
     assert pane._current == before
+
+
+# ── citation-chain box ───────────────────────────────────────────────────
+def test_citation_chain_valid_reference_navigates(tmp_path):
+    pane = _bible_pane(tmp_path, note="note")
+    pane.citation_input.setText("John 3:16")
+
+    pane._show_citations()
+    _app().processEvents()
+
+    assert pane._current == Reference(43, 3, 16)
+    assert pane._citation_mode is True
+
+
+def test_citation_chain_out_of_range_chapter_is_rejected(tmp_path):
+    pane = _bible_pane(tmp_path, note="note")
+    before = pane._current
+    pane.citation_input.setText("John 99:1")
+
+    pane._show_citations()
+    _app().processEvents()
+
+    assert pane._current == before
+    text = pane.citations.browser.toPlainText()
+    assert "John 99" in text
+    assert tr("bible.citations_missing") in text
+
+
+def test_citation_chain_out_of_range_verse_is_rejected(tmp_path):
+    pane = _bible_pane(tmp_path, note="note")
+    before = pane._current
+    pane.citation_input.setText("John 3:99")
+
+    pane._show_citations()
+    _app().processEvents()
+
+    assert pane._current == before
+    text = pane.citations.browser.toPlainText()
+    assert "John 3:99" in text
+    assert tr("bible.citations_missing") in text
+
+
+def test_citation_chain_uses_first_available_reference(tmp_path):
+    pane = _bible_pane(tmp_path, note="note")
+    pane.citation_input.setText("John 99:1; John 3:17")
+
+    pane._show_citations()
+    _app().processEvents()
+
+    assert pane._current == Reference(43, 3, 17)
+    text = pane.citations.browser.toPlainText()
+    assert "John 99" in text
+    assert tr("bible.citations_missing") in text
+
+
+def test_citation_chain_without_bible_does_not_move(tmp_path):
+    from esword4linux.ui.bible_view import BiblePane
+
+    _app()
+    settings = Settings()
+    settings.cache_dir = str(tmp_path / "cache")
+    (tmp_path / "cache").mkdir(exist_ok=True)
+    _commentary(tmp_path, "note")
+    Catalog(settings.catalog_db).scan(tmp_path)
+    pane = BiblePane(AppContext(settings))
+    pane.resize(1000, 800)
+    pane.show()
+    before = pane._current
+    pane.citation_input.setText("John 3:16")
+
+    pane._show_citations()
+    _app().processEvents()
+
+    assert pane._current == before
+    assert tr("main.no_resource") in pane.citations.browser.toPlainText()

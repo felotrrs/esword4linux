@@ -11,6 +11,15 @@
   book, chapter or verse the active Bible does not contain is ignored instead
   of being clamped onto a different passage.
 
+- **Open a reference in a new workspace.** Middle-clicking a citation, or
+  right-clicking it and choosing *Open in a new workspace*, copies the current
+  layout (Bible, parallel, comparison and commentary) into a new tab and moves
+  only that copy to the verse: the original workspace stays where it was. The
+  menu also lists the open workspaces, so a reference can be sent straight to
+  another tab, next to *Open here*. The same menu and middle click work on the
+  main pane, the comparison table, the commentary, the Strong pane and the
+  dictionary/book viewer.
+
 ## 0.6.0 — 2026-11-22
 
 - Fixed: on the **first launch** the commentary selector was empty until the
