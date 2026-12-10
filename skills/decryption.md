@@ -81,6 +81,16 @@ noticeable.
    `docs/CHANGELOG.md`.
 4. **`sqliteplus.py` only changes the import** (`from .twofish import
    Twofish128`). Any other change is drift and must be justified.
+5. **The native backend is outside the vendored files.** `native_crypto.py`
+   decrypts with libgcrypt's Twofish (algorithm 10, the variant e-Sword uses;
+   nettle ships the other one) through `ctypes`, and `decrypt.py` is the
+   SQLitePlus entry point that picks it: blocks from the native path or the
+   vendored one, then the vendored header/zlib code. `sqliteplus.py` itself is
+   unchanged, so `make drift` keeps working. The backend is optional and is
+   accepted only after the official vector and a cross-check against
+   `twofish.py`; without libgcrypt everything falls back to the port. Handles
+   are per thread and per key (ADR 0006). Pure Python: ~0.2 MB/s; native:
+   ~150 MB/s.
 
 ## Verify
 

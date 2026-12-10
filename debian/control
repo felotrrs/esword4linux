@@ -48,6 +48,7 @@ Architecture: amd64
 Depends:
  ${misc:Depends},
  ${shlibs:Depends},
+ libgcrypt20,
  hicolor-icon-theme,
  python3 (>= 3.10),
  python3 (<< 3.16)

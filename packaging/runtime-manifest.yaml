@@ -270,6 +270,16 @@ xdg_paths:
   cache: "~/.cache/esword4linux/"
   modules: "user-selected arbitrary directory — never inside the app's install path, never bundled"
 
+native_crypto:
+  backend: "libgcrypt Twofish (algorithm 10), loaded with ctypes at runtime"
+  deb_dependency: "libgcrypt20"
+  optional: false
+  note: >
+    Optional at the code level: without libgcrypt the vendored pure-Python
+    Twofish is used and everything still decrypts, only ~100x slower on large
+    pictures. The .deb declares it so encrypted picture atlases open in
+    milliseconds instead of seconds. See docs/adr/0006-native-twofish.md.
+
 licensing:
   app: GPL-3.0-only
   notable_third_party:
