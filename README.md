@@ -95,8 +95,11 @@ The reference environment for v0.6.0 is:
   Python dependencies can be downloaded from PyPI. After the virtual
   environment is ready, normal launches work offline.
 
-The project declares Python 3.10 or newer. Other Ubuntu, Mint or Debian
-releases and other architectures were not verified for v0.6.0.
+The project declares Python 3.10 or newer. The reference environment for v0.6.0
+is Ubuntu 24.04 / Linux Mint 22.x; Ubuntu 26.04 and Arch-based distributions
+are **community-tested**, not officially validated, and other releases and
+architectures were not verified. See
+[docs/INSTALL.md](docs/INSTALL.md#distribution-status-and-validation-matrix).
 
 ### System dependencies on Linux Mint / Ubuntu
 

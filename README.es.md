@@ -103,8 +103,11 @@ El entorno de referencia para v0.6.0 es:
   `make install`, para descargar las dependencias de Python desde PyPI. Una vez
   creado el entorno virtual, los arranques normales funcionan sin red.
 
-El proyecto declara Python 3.10 o superior. Otras versiones de Ubuntu, Mint o
-Debian y otras arquitecturas no se verificaron para v0.6.0.
+El proyecto declara Python 3.10 o superior. El entorno de referencia para
+v0.6.0 es Ubuntu 24.04 / Linux Mint 22.x; Ubuntu 26.04 y las distribuciones
+basadas en Arch están **probadas por la comunidad**, no validadas
+oficialmente, y otras versiones y arquitecturas no se verificaron. Véase
+[docs/INSTALL.md](docs/INSTALL.md#distribution-status-and-validation-matrix).
 
 ### Dependencias del sistema en Linux Mint / Ubuntu
 
