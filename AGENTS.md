@@ -53,9 +53,12 @@ golden rules, the system map and the commands. The details live in `skills/`
 
 7. **No scattered `os.environ.get()`.** Configuration flows through
    `src/esword4linux/config.py:Settings`; environment defaults live only
-   in `_xdg()`. The only other environment variables are test/tooling hooks:
-   `ESWORD4LINUX_TEST_CORPUS` (real-module tests) and
-   `ESWORD4LINUX_VENDOR_ORIGIN` (optional drift check).
+   in `_xdg()`. The operational crypto selector is the one authorized
+   exception and is read only in
+   `src/esword4linux/core/esword/crypto_policy.py`. The other environment
+   variables are test/tooling hooks: `ESWORD4LINUX_TEST_CORPUS` (real-module
+   tests), `ESWORD4LINUX_VENDOR_ORIGIN` (optional drift check) and
+   `ESWORD4LINUX_NATIVE_CRYPTO` (`off|auto|required`, default `auto`).
 
 8. **No heavy work on the UI thread.** Scanning and indexing run in
    `src/esword4linux/ui/tasks.py:Worker` (QThread) with SQLite connections
@@ -155,8 +158,11 @@ The module table uses paths relative to the repository root.
 | Module | Role |
 |---|---|
 | `src/esword4linux/core/esword/module.py` | Opens the SQLite file, detects structure, extracts metadata, iterates pages and decrypts per column. The only entry point to a module. |
-| `src/esword4linux/core/esword/sqliteplus.py` | SQLitePlus header + zlib. Decrypts one blob. |
+| `src/esword4linux/core/esword/sqliteplus.py` | SQLitePlus header + zlib. Vendored reference block engine. |
 | `src/esword4linux/core/esword/twofish.py` | Twofish-128-ECB (vendored, GPL-3.0). |
+| `src/esword4linux/core/esword/decrypt.py` | Canonical crypto dispatcher: `decrypt_payload()` and bounded `decrypt_blocks()`, policy/fallback and privacy-safe route counters. |
+| `src/esword4linux/core/esword/native_crypto.py` | Optional libgcrypt Twofish probe, per-thread/key/PID handles and strict block decryption. |
+| `src/esword4linux/core/esword/crypto_policy.py` | The single `ESWORD4LINUX_NATIVE_CRYPTO=off|auto|required` reader. |
 | `src/esword4linux/core/esword/rtf.py` | RTF → plain text / rich HTML (vendored). |
 | `src/esword4linux/core/text.py` | `to_plain` / `to_rich` / `snippet`. e-Sword pseudo-tags + legacy codepages. |
 | `src/esword4linux/core/refs.py` | Biblical citation detection (`find_reference_spans`, `link_references`). |

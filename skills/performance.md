@@ -25,7 +25,11 @@ it.
    real cost. It is parallelized with `ProcessPoolExecutor` in
    `src/esword4linux/core/indexer.py:_parallel_decrypt`, with
    `workers = min(16, cpus-1)` and `chunks = ceil(n/workers)`. Pickling the
-   blobs is negligible compared with decryption.
+   blobs is negligible compared with decryption. The optional native backend
+   (`ESWORD4LINUX_NATIVE_CRYPTO`, default `auto`) replaces the block engine on
+   all migrated production routes, including the bounded atlas prefix and
+   `.mapx` legends in PR5-B. Format-specific bounds and interpretation remain
+   unchanged.
 2. **RTF → text** while indexing. ~0.15 ms per verse. Acceptable.
 3. **FTS5**: insertion fires the triggers. Several seconds for tens of
    thousands of verses.
@@ -58,6 +62,44 @@ it.
 
 # Add --all, or --kind bible --kind commentary, to index explicitly.
 ```
+
+For real startup, use the opt-in diagnostic (copy the profile and cache; it
+never records module text, keys or private content):
+
+```bash
+mkdir -p /tmp/esw-config-copy
+cp -a ~/.config/esword4linux /tmp/esw-config-copy/esword4linux
+cp -a ~/.cache/esword4linux /tmp/esw-cache-copy
+XDG_CONFIG_HOME=/tmp/esw-config-copy \
+XDG_CACHE_HOME=/tmp/esw-cache-copy \
+.venv/bin/python tools/startup_diagnose.py \
+  --cache-dir /tmp/esw-cache-copy --out /tmp/esw-startup.json
+```
+
+It separates settings, Qt, context, window, restore, bootstrap, first
+interactive, module opens/evictions, workspaces, library/Bible loads and
+Strong probes. It now also records the crypto policy/backend counters. Run it
+several times with equivalent cold/warm cache copies and share only the JSON.
+Do not describe synthetic timing as the owner's real library result.
+
+The PR5-B crypto benchmark uses synthetic modules only and never prints
+content, keys or paths:
+
+```bash
+for mode in off auto required; do
+  for i in 1 2 3; do
+    ESWORD4LINUX_NATIVE_CRYPTO=$mode \
+      .venv/bin/python tools/bench_crypto.py --mode $mode \
+      --micro-repeats 5 --functional-repeats 3 \
+      --out /tmp/pr5a-bench-$mode-$i.json
+  done
+done
+```
+
+Report medians and dispersion; compare `off` with `auto` and `required`.
+PR5-B measures the atlas prefix, atlas full read, consecutive atlas switch,
+`.mapx` legend and the unchanged encrypted/plain controls. Do not extrapolate
+the block-engine speed-up to every application path.
 
 ```bash
 # Search timing

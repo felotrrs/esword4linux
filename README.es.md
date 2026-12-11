@@ -89,7 +89,7 @@ no por la extensión, y no modifica ni un byte de tu biblioteca.
 
 ## Requisitos
 
-El entorno de referencia para v0.6.0 es:
+El entorno de referencia para v0.7.0 es:
 
 - **Ubuntu 24.04 LTS (noble), amd64** — verificado instalando desde el PPA de
   Launchpad (ver *Instalación*). Lubuntu 24.04 se probó en una máquina virtual:
@@ -104,9 +104,11 @@ El entorno de referencia para v0.6.0 es:
   creado el entorno virtual, los arranques normales funcionan sin red.
 
 El proyecto declara Python 3.10 o superior. El entorno de referencia para
-v0.6.0 es Ubuntu 24.04 / Linux Mint 22.x; Ubuntu 26.04 y las distribuciones
+v0.7.0 es Ubuntu 24.04 / Linux Mint 22.x; Ubuntu 26.04 y las distribuciones
 basadas en Arch están **probadas por la comunidad**, no validadas
-oficialmente, y otras versiones y arquitecturas no se verificaron. Véase
+oficialmente, y otras versiones y arquitecturas no se verificaron. Los
+recuentos de pruebas de la guía de instalación son instantáneas históricas de
+esas sesiones, no el tamaño actual de la suite. Véase
 [docs/INSTALL.md](docs/INSTALL.md#distribution-status-and-validation-matrix).
 
 ### Dependencias del sistema en Linux Mint / Ubuntu
@@ -158,10 +160,12 @@ Página del PPA: <https://launchpad.net/~felotrrs/+archive/ubuntu/esword4linux>
 
 - Es un **PPA público de terceros alojado en Launchpad**, no un repositorio
   oficial de Ubuntu. Ubuntu no revisa ni da soporte a sus paquetes.
-- El objetivo verificado es **Ubuntu 24.04 LTS (noble) en amd64**; el paquete
-  publicado es `0.6.0-1`. Lubuntu 24.04 se probó en una máquina virtual: la
-  instalación con APT funcionó y varios módulos de biblia, diccionario y
-  comentario cargaron correctamente.
+- El objetivo verificado es **Ubuntu 24.04 LTS (noble) en amd64**. El paquete
+  publicado más reciente del PPA sigue siendo `0.6.0-1`; la subida binaria de
+  `0.7.0-1` requiere autorización separada y no está implícita en la
+  publicación del código/tag. Lubuntu 24.04 se probó en una máquina virtual con
+  el paquete 0.6.0: la instalación con APT funcionó y varios módulos de biblia,
+  diccionario y comentario cargaron correctamente.
 - Otras versiones de Ubuntu, otras arquitecturas y otras distribuciones **no se
   declaran compatibles**.
 - Tras la primera instalación, las actualizaciones llegan con el flujo normal de
@@ -183,23 +187,22 @@ sudo add-apt-repository --remove ppa:felotrrs/esword4linux
 
 ### Paquete Debian nativo (Ubuntu 24.04 / Linux Mint 22.x)
 
-Descarga el paquete publicado e instálalo con `apt`:
+El código/tag v0.7.0 está publicado, pero la distribución binaria es un paso
+separado que requiere autorización explícita. Construye el paquete localmente
+desde este tag:
 
 ```bash
-curl -L -O https://ppa.launchpadcontent.net/felotrrs/esword4linux/ubuntu/pool/main/e/esword4linux/esword4linux_0.6.0-1_amd64.deb
-sudo apt install ./esword4linux_0.6.0-1_amd64.deb
+packaging/build-deb.sh
+sudo apt install ./dist/deb/esword4linux_0.7.0-1_amd64.deb
 esword4linux
 ```
 
 El paquete incluye PySide6-Essentials, shiboken6, Qt 6 y PyYAML en un entorno
 privado bajo `/opt/esword4linux` e instala la entrada de escritorio, los iconos,
 la página de manual y los textos de licencia. Usa el `/usr/bin/python3` de la
-distribución sin modificar el Python del sistema. Construcción desde un
-checkout:
-
-```bash
-packaging/build-deb.sh
-```
+distribución sin modificar el Python del sistema. El paquete más reciente del
+PPA sigue siendo `0.6.0-1` hasta que se suba el binario 0.7.0 con autorización
+separada.
 
 El resultado es `dist/deb/esword4linux_<version>_amd64.deb`, donde `<version>`
 es la revisión Debian de `debian/changelog`. X11 se validó en Linux Mint 22.3;
@@ -240,23 +243,23 @@ make run
 
 ### Desde un archivo ZIP/TAR de código fuente
 
-Descarga el código fuente de v0.6.0 desde GitHub:
+Descarga el código fuente de v0.7.0 desde GitHub:
 
-- [esword4linux v0.6.0 tar.gz](https://github.com/felotrrs/esword4linux/archive/refs/tags/v0.6.0.tar.gz)
-- [esword4linux v0.6.0 zip](https://github.com/felotrrs/esword4linux/archive/refs/tags/v0.6.0.zip)
+- [esword4linux v0.7.0 tar.gz](https://github.com/felotrrs/esword4linux/archive/refs/tags/v0.7.0.tar.gz)
+- [esword4linux v0.7.0 zip](https://github.com/felotrrs/esword4linux/archive/refs/tags/v0.7.0.zip)
 
 Extráelo con tu gestor de archivos o desde una terminal:
 
 ```bash
-curl -L -o esword4linux-v0.6.0.tar.gz \
-  https://github.com/felotrrs/esword4linux/archive/refs/tags/v0.6.0.tar.gz
-tar -xzf esword4linux-v0.6.0.tar.gz
-cd esword4linux-0.6.0
+curl -L -o esword4linux-v0.7.0.tar.gz \
+  https://github.com/felotrrs/esword4linux/archive/refs/tags/v0.7.0.tar.gz
+tar -xzf esword4linux-v0.7.0.tar.gz
+cd esword4linux-0.7.0
 ./run.sh
 ```
 
 Para el ZIP, sustituye la descarga y la extracción por
-`curl -L -o esword4linux-v0.6.0.zip ...` y `unzip esword4linux-v0.6.0.zip`.
+`curl -L -o esword4linux-v0.7.0.zip ...` y `unzip esword4linux-v0.7.0.zip`.
 Los ejemplos de terminal usan `curl`, `tar` y `unzip`; también puedes usar el
 gestor de archivos.
 
@@ -317,7 +320,7 @@ Un checkout de código fuente no tiene instalador para todo el sistema ni un
 objetivo `make uninstall`.
 
 1. Borra la carpeta del checkout (por ejemplo `esword4linux` o
-   `esword4linux-0.6.0`).
+   `esword4linux-0.7.0`).
 2. Si ejecutaste `make desktop`, elimina el lanzador y los iconos:
 
    ```bash
@@ -368,12 +371,15 @@ Ningún módulo se indexa ni se descifra automáticamente al arrancar.
 
 ## Estado de distribución
 
-**v0.6.0** se distribuye como código Git, como los archivos fuente que genera
-GitHub desde el tag, como paquete Debian nativo para Ubuntu 24.04 / Linux Mint
-22.x (amd64) y a través del PPA público de Launchpad
+**v0.7.0** se distribuye como código Git y como los archivos fuente que genera
+GitHub desde el tag. El paquete Debian nativo para Ubuntu 24.04 / Linux Mint
+22.x (amd64) puede construirse y validarse localmente desde este tag; la
+publicación binaria a través del PPA público
 [`ppa:felotrrs/esword4linux`](https://launchpad.net/~felotrrs/+archive/ubuntu/esword4linux)
-(`0.6.0-1`, noble/amd64). Todavía no se proporciona AppImage, Flatpak ni Snap.
-Consulta [`docs/INSTALL.md`](docs/INSTALL.md#distribution-status-and-validation-matrix)
+sigue siendo un paso separado que requiere autorización explícita (el PPA
+mantiene actualmente `0.6.0-1`). Todavía no se proporciona AppImage, Flatpak ni
+Snap. Consulta
+[`docs/INSTALL.md`](docs/INSTALL.md#distribution-status-and-validation-matrix)
 para ver qué se validó realmente.
 
 ## Ubicación de los datos

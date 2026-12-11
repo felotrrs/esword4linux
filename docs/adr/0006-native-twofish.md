@@ -1,7 +1,8 @@
 # ADR 0006 — Optional native Twofish through libgcrypt
 
-- Status: proposed
+- Status: **active; default `auto` since v0.7.0**
 - Date: 2026-12-04
+- Implementation status reviewed: 2026-12-11 (PR5-A activation, PR5-B unification)
 - Supersedes: nothing. Complements `docs/adr/0001-native-stack.md` (the
   vendored pure-Python core stays the reference implementation).
 
@@ -33,16 +34,74 @@ through libgcrypt; a whole 18-entry atlas went from **197 s** to **0.66 s**.
    pre-certification vector and a cross-check against the vendored
    implementation pass; a library with the other Twofish variant is rejected
    instead of producing garbage.
-4. **Thread-safe by construction.** libgcrypt is initialised once before any
-   worker exists; the cipher handle is per thread **and** per key
-   (`threading.local`), because `decrypt_payload` runs both in
+4. **Thread-safe by construction.** libgcrypt is initialised lazily once under
+   a process-wide lock; the cipher handle is per thread, per key and per PID
+   (`threading.local`), because the `decrypt.py` dispatcher runs both in
    `Worker` threads and in `ProcessPoolExecutor` workers, and a libgcrypt
-   context must not be shared between them.
+   context must not be shared between them or inherited through `fork()`.
 5. **Outside the vendored files.** The backend lives in
    `core/esword/native_crypto.py`. `sqliteplus.py` itself is untouched, so
    `make drift` keeps detecting changes to the vendored core exactly as
-   before; the native path is selected by callers (`decrypt_payload`'s
-   caller-facing helper), not by editing the port.
+   before; the native path is selected only by `core/esword/decrypt.py`, not
+   by editing the port.
+6. **Explicit, process-wide selector with `auto` by default.**
+   `ESWORD4LINUX_NATIVE_CRYPTO` accepts `off`, `auto` or `required`; an
+   undefined value means `auto`, and unknown/empty values also resolve to
+   `auto` with a warning. `auto` uses native when the probe passes and falls
+   back to Python for missing/incompatible/initialisation or operation
+   failures, with counters. `off` never initialises libgcrypt and is the
+   technical rollback. `required` never falls back and reports a controlled
+   `CryptoBackendError`. The policy is resolved once per process; there is no
+   dynamic switch during an operation.
+7. **Fork safety.** Handles are per thread, per key and per owning PID. A
+   child process discards the inherited handle mapping and reprobes; it never
+   reuses a parent handle as if it belonged to the child. `ProcessPoolExecutor`
+   and the existing worker-thread architecture are unchanged.
+
+## Activation status (2026-12-11, PR5-A/PR5-B)
+
+All production cryptographic routes now call `core/esword/decrypt.py`:
+
+- `EswordModule._decode` uses `decrypt_payload()` for full content columns.
+- `Indexer._decrypt_chunk` uses `decrypt_payload(route="index")` inside each
+  process-pool worker and returns a privacy-safe backend report per worker.
+- PR5-B01: the bounded atlas prefix (`_picture_text_prefix`) calls
+  `decrypt_blocks(route="atlas_prefix")`; it still decrypts only the
+  ciphertext required by the existing scan budget and never inflates the
+  whole entry.
+- PR5-B02: the uncompressed `.mapx` legend
+  (`_decode_uncompressed_sqliteplus`) calls
+  `decrypt_blocks(route="mapx_legend")`; its 5-byte header and UTF-16LE
+  interpretation remain local and no zlib is introduced.
+
+The dispatcher centralizes only block-engine selection, fallback and
+diagnostics. Format interpretation remains separated per route. `required`
+now covers all four migrated routes; `intentional_python` is empty for the
+normal PR5-B paths.
+
+Concurrency hardening in PR5-B:
+
+- CRYPTO-01: the child resets its process-wide locks after `fork()`; a lock
+  held by a parent thread that no longer exists cannot block the child.
+- CRYPTO-02: `_load_library()` publishes `_load_finished` only after the
+  complete success or failure state is stored; consumers cannot observe a
+  half-initialised library.
+- CRYPTO-03: `CryptoBackendError` defines `__reduce__`, so a real
+  `ProcessPoolExecutor` worker preserves `reason`, `policy` and `detail`; it
+  is not retried as pool infrastructure.
+
+The backend self-check requires the official vector, the Python cross-check,
+a 16-byte block length and a compatible libgcrypt version. libgcrypt 1.10.3
+exposes no `gcry_cipher_test_algo` symbol; the probe uses the supported
+`gcry_cipher_open`/`gcry_cipher_get_algo_blklen`/vector path instead.
+`debian/control` keeps `libgcrypt20` as a hard dependency. The code still
+works without it in `off`/`auto`; `required` fails explicitly. The packaging
+policy was not changed.
+
+The speed figures above are development measurements, not a claim that every
+application path improves. PR5-B removes the previous Python probe cost from
+atlas prefix/full and `.mapx` legends; see the PR5-B report and
+`docs/NATIVE-CRYPTO.md`.
 
 ## Consequences
 

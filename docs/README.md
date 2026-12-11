@@ -6,6 +6,8 @@
   design decisions.
 - [e-Sword format](ESWORD-FORMAT.md) — SQLite schemas, encryption and rich-text
   notes.
+- [Native crypto backend](NATIVE-CRYPTO.md) — `off|auto|required` selector,
+  diagnostics, manual comparison and rollback.
 - [Technical debt](TECH_DEBT.md) — known open work.
 - [Changelog](CHANGELOG.md) — released changes.
 - [Releasing](RELEASING.md) — maintainer checklist.

@@ -1,6 +1,121 @@
 # Changelog
 
-## Unreleased
+## 0.7.0 — 2026-12-11
+
+### Highlights
+
+- Native libgcrypt Twofish acceleration on all encrypted-module routes:
+  full reads, multi-process indexing, bounded atlas prefixes and `.mapx`
+  legends. `ESWORD4LINUX_NATIVE_CRYPTO=auto` is now the default and requires
+  no user configuration; Python remains an observable fallback and `off` is
+  the technical rollback.
+- Hardened image validation, reference navigation, workspace restoration and
+  worker shutdown. Added a reproducible adversarial QA library, encrypted
+  equivalence/concurrency coverage and crypto/startup diagnostics.
+- Synthetic benchmarks on the development machine measured ~53× faster atlas
+  prefixes, ~24× faster atlas full reads, ~376× faster `.mapx` legends and
+  ~21× faster encrypted reference indexing; results depend on the module,
+  payload and machine and are not universal guarantees.
+
+- Added PR5-B: the bounded atlas prefix and uncompressed `.mapx` legend also
+  use the shared block dispatcher, so `off/auto/required` now govern every
+  production cryptographic route. Format bounds and interpretation are
+  unchanged. After-fork locks and initialisation publication were hardened,
+  and `CryptoBackendError` now survives a real `ProcessPoolExecutor` worker
+  with `reason`, `policy` and `detail` intact. Route diagnostics distinguish
+  `full`, `index`, `atlas_prefix` and `mapx_legend`; no keys, payloads or
+  module content are recorded.
+
+- Added PR5-A: the encrypted-module reader and the multi-process indexer now
+  use the explicit crypto dispatcher. `ESWORD4LINUX_NATIVE_CRYPTO=off|auto|required`
+  selects the vendored Python engine, the optional libgcrypt Twofish engine
+  with controlled fallback, or native-only with an explicit error. During
+  PR5-A the default remained `off` and the bounded atlas prefix/`.mapx`
+  legends stayed on Python; v0.7.0 completes both migrations and changes the
+  default to `auto`. Diagnostics distinguish native operations, intentional
+  Python routes, fallbacks, worker PIDs and required-mode failures without
+  logging keys, payloads or module content.
+
+- Hardened: `link_references()` now keeps malformed/unclosed tag-like tails
+  opaque and only recognises a tag when `<` starts a real tag name; ordinary
+  `1 < 2` prose still links its citations. Reference ranges enforce ascending
+  endpoints even when `Reference` is constructed directly, without passing
+  through `parse_reference()`.
+
+- Hardened: the new-workspace path keeps the duplicated workspace reference
+  when navigation raises, so the rollback can close it; rollback failures are
+  printed for diagnosis instead of being silently swallowed.
+
+- Diagnostics: `tools/startup_diagnose.py` requires a copied `--cache-dir`,
+  refuses the real profile/cache, records no workspace/module names or paths,
+  closes the window through the normal worker shutdown, and separates
+  `first_visible_ms`, `bootstrap_complete_ms` and initialization time.
+
+- Fixed: **QA-CTRL-07 showed the second image corrupt with Base64 text
+  behind it.** `link_references()` only recognised tags up to 400 characters,
+  so the long `<img src="data:image/jpeg;base64,…">` was treated as prose and
+  a reference-looking fragment inside its Base64 (`2P8`) was wrapped in an
+  anchor, breaking the data URI. Tags are now tokenised as a whole (including
+  quoted attribute values); the two 240×180 controls survive byte-for-byte.
+
+- Fixed: **reference validation now checks the real entry, not a numeric
+  maximum.** A Bible with chapters 1 and 3 no longer accepts chapter 2, and a
+  chapter with verses 1 and 3 no longer accepts verse 2; range endpoints are
+  checked exactly. The distinction between syntactically invalid, absent in
+  this module, chapter-only and range references is covered by tests.
+
+- Fixed: **failed navigation no longer leaves a partial tab.** `_open_hit()`,
+  new-workspace creation and the search-hit path validate first and roll back
+  the created tab or the previous Bible/layout if navigation fails. The
+  owner-approved policy is unchanged: reuse a suitable Bible, create one when
+  none exists, preserve the original material and do nothing on an invalid
+  reference.
+
+- Diagnostics: added `tools/startup_diagnose.py`, an opt-in phase timing tool
+  for the real library (no content or keys are recorded). Startup restoration
+  now skips hidden Bible panes for non-Bible workspaces and refreshes the
+  reference menus once after all restored tabs; a 36-workspace synthetic
+  cold run improved from ~2530 ms to ~2100 ms. The real ~15 s scenario still
+  needs the owner's diagnostic JSON.
+
+- Fixed: **an invalid reference from a dictionary, commentary or reference
+  book could replace its material and/or switch tabs.** The loose parser no
+  longer turns `ref:Juan 3:abc` or `ref:Juan 3:16-` into a shorter valid
+  reference, and navigation now resolves and validates the destination Bible
+  before changing the active tab, replacing a resource or creating a
+  workspace. When no Bible workspace exists, a valid citation opens a new
+  reading workspace (the owner-approved policy) and preserves the original
+  tab; an invalid citation only shows the controlled status message.
+
+- Fixed: **restored dictionaries and atlases stopped responding after
+  `AppContext` evicted their module from the bounded cache.** `LibraryView`
+  now re-acquires its module on demand, the term list always restores its
+  signal state after a load error, a cached atlas picture is no longer
+  overwritten by an older pending decode, and a picture decoded while its tab
+  was hidden is fitted when the tab appears. A restored workspace whose
+  module is not in the catalog yet stays pending until the metadata scan and
+  then reopens instead of being replaced by a Bible.
+
+- QA: the positive image controls are now synthetic 240×180 PNG/JPEG pictures
+  with colour bars and a large label, while the 4×3 fixtures remain for
+  header/limit tests. The core and UI audits record image dimensions,
+  reference-click state and a dictionary/atlas session restore.
+
+- Images: a bounded header probe rejects over-pixel payloads before the full
+  Base64 decode, and a large encrypted atlas entry is probed before its whole
+  BLOB is decrypted. The existing limits and the vendored crypto path are
+  unchanged.
+
+- QA: added a permanent, reproducible synthetic adversarial library under
+  `qa/` (encrypted/plain atlases, reference cases, `.mapx` cases, a synthetic
+  Bible, an audit script and a case matrix). The generated modules are
+  Git-ignored and are not installed by the Debian package.
+
+- Added (inactive): the optional libgcrypt Twofish backend, its self-check and
+  equivalence/concurrency tests, plus the proposed `core/esword/decrypt.py`
+  entry point. The reader and the indexer still use the vendored SQLitePlus
+  path, so this is **not** an application speed-up yet; wiring the backend is
+  a separate decision (ADR 0006).
 
 - Fixed: **a citation inside a commentary or a lexicon entry did nothing when
   clicked.** Both panes rendered `<ref>` links but only handled their own

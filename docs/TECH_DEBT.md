@@ -158,6 +158,16 @@ Open, known and non-blocking work. Roughly ordered by impact.
 
 | # | Topic | Detail | Impact |
 |---|---|---|---|
+| 26 | **Module cache leases** | `LibraryView` now re-asks `AppContext` for its module, so an LRU eviction no longer freezes a restored tab. The cache still closes evicted modules; cycling through more than 12 workspaces can reopen/evict repeatedly. A lease/refcount or a weak-reference cache is the long-term fix. | Medium |
+| 27 | **Image allowlist vs. Qt** | The bounded reader accepts PNG/JPEG/GIF/BMP/WebP up to 40 MP / 32 MB. A real atlas that uses another Qt-supported format, a MIME alias or a larger picture is rejected by policy. Validate a representative real atlas before deciding whether to widen the allowlist; do not weaken the limits silently. | Medium |
+| 28 | **Restored selection** | Session state stores the workspace's resource and layout, not the selected dictionary term or atlas image; a restored tab starts at its first entry. The tab is interactive again, but the exact reading position is not preserved. | Low |
+| 29 | **Startup measurement** | `tools/startup_diagnose.py` reports phase timings/counters only, refuses the real profile/cache, closes safely and separates first-visible from bootstrap-complete. A 36-workspace synthetic cold run improved from ~2530 ms to ~2100 ms; the owner's real ~15 s scenario still needs the diagnostic JSON before any further optimization. | Medium |
+| 32 | **Best-effort rollback** | Navigation rollback restores the saved workspace layout and current reference; a rollback failure is printed but cannot be transactional. No persistent state is written until normal window close, so a failed rollback cannot by itself persist a corrupt session, but in-memory layout/reselection may be imperfect. | Low |
+| 30 | **Lazy restored tabs** | Restoring hundreds of workspaces constructs every `BiblePane`/`LibraryView` and loads its first entry synchronously. Deferring non-active tabs would cut startup further but changes restoration policy and needs architectural approval. | Medium |
+| 31 | **Reference ranges with gaps** | Validation requires both endpoints to exist and only opens the start; intermediate chapters/verses are not traversed or invented. If the owner wants a different range policy (for example, accepting a missing endpoint as “content not present”), it must be decided explicitly. | Low |
+
+| # | Topic | Detail | Impact |
+|---|---|---|---|
 | 12 | **Split a tab into two groups** | Tabs can be reordered and each has its vertical split (Bible/commentary) and horizontal split (parallel), but two independent groups cannot coexist inside the same tab. | Medium |
 | 13 | **Pop-ups and typography** | The pop-ups in `src/esword4linux/ui/tooltip.py` use fixed CSS and do not follow the font preferences. | Low |
 | 14 | **Accessibility** | No configurable shortcuts and no keyboard navigation beyond Ctrl+F/Ctrl+R/Ctrl+Q. | Low |
@@ -170,7 +180,7 @@ Open, known and non-blocking work. Roughly ordered by impact.
 
 | # | Topic | Detail | Impact |
 |---|---|---|---|
-| 16 | **Twofish in C** | Pure-Python Twofish is CPU-bound; a C extension would reduce decryption time by orders of magnitude. Today it is compensated for with a process pool. | Low |
+| 16 | **Twofish in C** | ✅ Implemented as the default libgcrypt backend behind `ESWORD4LINUX_NATIVE_CRYPTO=auto` (PR5-A/PR5-B, v0.7.0). All production crypto routes use the dispatcher, including the bounded atlas prefix and `.mapx` legends; format bounds/interpretation remain local. `off` is the technical rollback and `required` the strict diagnostic mode. Real-library performance remains scenario-dependent and is not a universal guarantee. | Low |
 | 17 | **Schema migrations** | `content.db` has no versioning; a schema change requires deleting it. | Low |
 | 18 | **Packaging** | There is no AppImage or Flatpak; the app runs from the checkout with `run.sh`. | Low |
 | 19 | **UI tests** | The widget tests (`test_ui_layout`, `test_theme`, `test_tooltip`, `test_search_filters`) use `QApplication` in `offscreen` mode without `pytest-qt`; the conventions are in `skills/testing.md`. More end-to-end window flows need coverage. | Low |

@@ -133,6 +133,25 @@ Workspace
 - Anchors `<a name="v16">` + `scrollToAnchor`.
 - Links: `v:N` (verse menu), `ref:<text>` (navigate), `c:<id>:<ref>` (full
   entry in a dialog).
+- **Reference navigation is validate-first.** A `ref:`/`cit:` link is parsed
+  strictly (no loose prefix fallback), then checked against the destination
+  Bible with `EswordModule.contains_reference()` before any tab switch,
+  `set_main()` or workspace creation. A malformed, out-of-range or
+  missing-verse reference only shows `reference.not_found` and leaves the
+  active tab, its material and the session state untouched. When no Bible
+  workspace exists, a **valid** citation creates a new reading workspace from
+  the default Bible and preserves the dictionary/commentary/atlas workspace.
+  Validation uses the module's actual entries (`has_chapter`/`has_verse`),
+  never only MAX(Chapter)/MAX(Verse): a gap in an incomplete Bible is not a
+  valid destination. Both range endpoints must exist; intermediate
+  discontinuities are not traversed or invented. Ascending endpoint order is
+  enforced even for directly constructed `Reference` objects.
+- **Navigation is atomic.** After validation, a created tab is discarded if
+  `set_main()` or `navigate_reference()` fails. If an existing Bible workspace
+  has to change module, its `state()` and current `Reference` are saved and
+  restored on failure. A failed `_open_hit()`, middle click, menu target or
+  new-workspace action must not leave an empty/orphan tab or a replaced
+  resource; only the controlled status message is an expected effect.
 - **No side gutters**: the `QTextBrowser` uses the full panel width; reading
   margins come from the QSS padding (`8px 18px`). The old side `stretch`
   widgets were removed because they left ~17 % of the width unused.
@@ -349,3 +368,39 @@ results (RichBrowser: underlined links + passage bubble on hover)
   the `TipBubble` card; the bubble caches each result.
 - The hint line explains an empty library or a category that is not indexed, so
   an empty combo never looks like a broken feature.
+
+## Restored views and the module cache
+
+`AppContext` keeps a bounded LRU of open `EswordModule`s and closes the
+evicted one. A tab restored from `Settings.workspaces` can outlive that
+eviction (restoring Bibles probes commentaries and lexicons), so a view must
+not trust a module reference captured at construction time:
+
+- `LibraryView._current_module()` re-asks `AppContext` before `list_entries`,
+  `page_by_ref`, `map_picture` and the synchronous picture path. This is the
+  recovery path for restored dictionaries, `.mapx` maps and reference books.
+- `_load_entries()` always restores `list.blockSignals(False)` in a `finally`;
+  an exception used to leave the term list permanently deaf.
+- A cached atlas picture clears `_picture_pending`, so an older decode cannot
+  overwrite the newer cached selection.
+- `ImageViewer` defers its first fit until the restored tab is visible.
+- `Workspace` keeps a saved `main_rel` pending when the catalog is still empty
+  at startup; `reload_modules()` re-applies the whole state after the metadata
+  scan. Do not fall back to a Bible just because the catalog was not ready.
+
+## Background workers (`src/esword4linux/ui/tasks.py`)
+
+Every `Worker` is stopped with `Worker.shutdown(timeout_ms)`, never with a
+bare `deleteLater()` on a running `QThread`:
+
+1. discard `progress`/`done`/`failed` so a closing window receives no late
+   result;
+2. request interruption and wait for the bounded timeout;
+3. if the function is still running, detach it from its Qt parent and keep a
+   module-level reference until its `finished` signal, so neither the parent
+   nor Python can destroy a live thread.
+
+`QThread.terminate()` is never used. `MainWindow.closeEvent` applies this to
+the foreground and auxiliary workers, and `SearchView.shutdown()` applies it
+to the filter-list worker. A function that ignores interruption may outlive
+the window; it is allowed to finish, never destroyed in flight.

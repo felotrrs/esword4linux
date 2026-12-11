@@ -66,8 +66,44 @@ def app():
   the enablement, the mutual exclusion and the `SearchFilters` payload.
 - **New UI areas:** the narrow-window behaviour (everything visible, wrapped in
   reading order) and the disabled state.
-- The **full suite** stays green: `make test` (332 passed, ~35 skipped without
-  a corpus at the time of writing).
+- The **full suite** stays green: `make test` (582 passed, 37 skipped without
+  a corpus at the time of writing, 2026-12-11). Of these, 56 are the
+  remediation regression tests for reference navigation, module-cache
+  recovery, session restore, early image rejection, semantic reference
+  validation, navigation atomicity and HTML tokenisation; the PR5 tests add
+  policy/fallback/equivalence/concurrency coverage in
+  `test_native_crypto_activation.py`, `test_crypto_integration.py` and
+  `test_crypto_fork_locks.py` (fork-lock reset, initialisation publication and
+  process-pool exception propagation).
+- Run the suite with each crypto policy:
+  `ESWORD4LINUX_NATIVE_CRYPTO=off|auto|required make test`. The autouse
+  `isolated_crypto_policy` fixture resets the process cache between tests;
+  tests that simulate a missing/incompatible library set their policy
+  explicitly and never count a skip as a pass.
+- Reference and session regressions live in
+  `tests/test_reference_ui_state.py`, `tests/test_module_cache_recovery.py`,
+  `tests/test_reference_semantics.py` and
+  `tests/test_navigation_atomicity.py`; they drive real clicks/selection and
+  assert the complete state, not only the renderer output.
+- `tools/startup_diagnose.py` is the opt-in real-library startup probe; it
+  records phase timings/counters only, never content or keys.
+
+## QA adversarial library
+
+The permanent synthetic QA library lives in `qa/`:
+
+- `qa/cases.py` is the canonical case definition (controls, references,
+  images, encrypted faults and `.mapx` cases).
+- `qa/generate.py` writes deterministic `.refx`, `.mapx` and `.bblx` fixtures
+  into `qa/modules/` (Git-ignored).
+- `tests/test_qa_modules.py` checks reproducibility, limit boundaries, expected
+  image/reference outcomes and that the Debian package does not install them.
+- `qa/audit.py` / `qa/ui_audit.py` compare the same fixtures against a baseline
+  and the hardened tree without using the owner's library.
+
+Keep generated modules out of Git and out of packaging. The QA library is
+manual-testing infrastructure, not a substitute for the deterministic worker
+tests.
 
 ## Naming
 

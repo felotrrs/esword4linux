@@ -1,3 +1,22 @@
+esword4linux (0.7.0-1) noble; urgency=medium
+
+  * Native crypto: libgcrypt Twofish acceleration is enabled automatically
+    (`ESWORD4LINUX_NATIVE_CRYPTO=auto`) on full reads, multi-process indexing,
+    bounded atlas prefixes and `.mapx` legends. Python remains a controlled
+    fallback; `off` is the technical rollback and `required` the strict
+    diagnostic mode.
+  * Security and stability: bounded image validation, early rejection,
+    semantic reference validation, atomic navigation, workspace/atlas
+    restoration and safe worker shutdown.
+  * Quality: reproducible adversarial QA library, encrypted equivalence and
+    concurrency tests, crypto and startup diagnostics, updated documentation
+    and packaging metadata.
+  * Performance: synthetic development measurements show large gains on
+    encrypted text and atlas/legend routes; results depend on the scenario and
+    machine.
+
+ -- felipe <felotrrs@gmail.com>  Fri, 11 Dec 2026 17:22:08 -0600
+
 esword4linux (0.6.0-1) noble; urgency=medium
 
   * First launch: every workspace re-reads its module lists after the metadata

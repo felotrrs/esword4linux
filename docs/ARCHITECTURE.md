@@ -33,7 +33,8 @@ src/esword4linux/core/        Pure logic, no Qt. Testable headless.
   catalog · indexer · store · search · books · text · context
 ──────────────────────────────────────────────────────────────
 src/esword4linux/core/esword/ Format access. Only SQLite boundary.
-  module · sqliteplus · twofish · rtf · font_codepages
+  module · decrypt · native_crypto · crypto_policy · sqliteplus · twofish ·
+  rtf · font_codepages
 ──────────────────────────────────────────────────────────────
 Modules folder (read-only)
 ```

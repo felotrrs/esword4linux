@@ -12,7 +12,7 @@
 # Keep the comments that explain *why* a component is retained or excluded.
 
 schema_version: 1
-app_version: "0.6.0"   # mirrored from src/esword4linux/__init__.py; enforced by packaging/stage_runtime.py
+app_version: "0.7.0"   # mirrored from src/esword4linux/__init__.py; enforced by packaging/stage_runtime.py
 
 python:
   minimum: "3.10"
@@ -273,12 +273,20 @@ xdg_paths:
 native_crypto:
   backend: "libgcrypt Twofish (algorithm 10), loaded with ctypes at runtime"
   deb_dependency: "libgcrypt20"
+  # `optional` describes the .deb dependency choice, not activation.
   optional: false
+  active: true    # wired into the reader/indexer behind an explicit selector
+  default_mode: "auto"
+  selector: "ESWORD4LINUX_NATIVE_CRYPTO=off|auto|required"
   note: >
-    Optional at the code level: without libgcrypt the vendored pure-Python
-    Twofish is used and everything still decrypts, only ~100x slower on large
-    pictures. The .deb declares it so encrypted picture atlases open in
-    milliseconds instead of seconds. See docs/adr/0006-native-twofish.md.
+    All production crypto routes use core/esword/decrypt.py, including the
+    bounded atlas prefix and .mapx legends. auto is the default and needs no
+    user configuration; it falls back to the vendored pure-Python Twofish
+    when libgcrypt is missing/incompatible or a native call fails. off is the
+    technical rollback and required fails explicitly without a fallback.
+    Format bounds/interpretation stay local. The .deb still declares
+    libgcrypt20; the dependency policy was not changed. See
+    docs/NATIVE-CRYPTO.md and ADR 0006.
 
 licensing:
   app: GPL-3.0-only
@@ -325,12 +333,12 @@ format_specific_notes:
     reuses_staging_from: "the same /opt/esword4linux-style staging layout produced for the .deb — do not build an independent staging tree from scratch"
 
 verified:
-  date: "2026-11-20"
+  date: "2026-12-11"
   host: "Linux Mint 22.3 (Ubuntu 24.04/noble base), amd64, glibc 2.39"
   python: "3.12.3"
   pyside6: "6.12.0"
   qt: "6.12.0"
-  deb_version: "0.6.0-1"
+  deb_version: "0.7.0-1"
   elf_objects_checked: 36
   unresolved_libraries: 0
   distro_qt_dependency: false

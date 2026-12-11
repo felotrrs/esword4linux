@@ -81,7 +81,7 @@ extension, and never modifies a single byte of your library.
 
 ## Requirements
 
-The reference environment for v0.6.0 is:
+The reference environment for v0.7.0 is:
 
 - **Ubuntu 24.04 LTS (noble), amd64** — verified by installing from the
   Launchpad PPA (see *Installation*). Lubuntu 24.04 was tested in a virtual
@@ -95,10 +95,11 @@ The reference environment for v0.6.0 is:
   Python dependencies can be downloaded from PyPI. After the virtual
   environment is ready, normal launches work offline.
 
-The project declares Python 3.10 or newer. The reference environment for v0.6.0
+The project declares Python 3.10 or newer. The reference environment for v0.7.0
 is Ubuntu 24.04 / Linux Mint 22.x; Ubuntu 26.04 and Arch-based distributions
 are **community-tested**, not officially validated, and other releases and
-architectures were not verified. See
+architectures were not verified. Test counts in the installation guide are
+historical snapshots of those sessions, not the current suite size. See
 [docs/INSTALL.md](docs/INSTALL.md#distribution-status-and-validation-matrix).
 
 ### System dependencies on Linux Mint / Ubuntu
@@ -149,8 +150,10 @@ PPA page: <https://launchpad.net/~felotrrs/+archive/ubuntu/esword4linux>
 
 - This is a **public third-party Launchpad PPA**, not an official Ubuntu
   repository. Ubuntu does not review or support its packages.
-- The verified target is **Ubuntu 24.04 LTS (noble) on amd64**; the published
-  package is `0.6.0-1`. Lubuntu 24.04 was tested in a virtual machine: the
+- The verified target is **Ubuntu 24.04 LTS (noble) on amd64**. The latest
+  published PPA package remains `0.6.0-1`; the `0.7.0-1` binary upload requires
+  separate authorization and is not implied by the source/tag release. Lubuntu
+  24.04 was tested in a virtual machine with the 0.6.0 package: the
   installation through APT worked and several Bible, dictionary and commentary
   modules loaded correctly.
 - Other Ubuntu releases, other architectures and other distributions are **not
@@ -173,22 +176,20 @@ sudo add-apt-repository --remove ppa:felotrrs/esword4linux
 
 ### Native Debian package (Ubuntu 24.04 / Linux Mint 22.x)
 
-Download the published package and install it with `apt`:
+The v0.7.0 source/tag is published, but binary distribution is a separate,
+explicitly authorized step. Build the package locally from this tag:
 
 ```bash
-curl -L -O https://ppa.launchpadcontent.net/felotrrs/esword4linux/ubuntu/pool/main/e/esword4linux/esword4linux_0.6.0-1_amd64.deb
-sudo apt install ./esword4linux_0.6.0-1_amd64.deb
+packaging/build-deb.sh
+sudo apt install ./dist/deb/esword4linux_0.7.0-1_amd64.deb
 esword4linux
 ```
 
 The package bundles PySide6-Essentials, shiboken6, Qt 6 and PyYAML in a private
 runtime under `/opt/esword4linux` and installs the desktop entry, icons, man
 page and license texts. It uses the distribution `/usr/bin/python3` without
-modifying system Python. Build it from a checkout with:
-
-```bash
-packaging/build-deb.sh
-```
+modifying system Python. The latest PPA package remains `0.6.0-1` until the
+0.7.0 binary is uploaded with separate authorization.
 
 The result is `dist/deb/esword4linux_<version>_amd64.deb`, where `<version>`
 is the Debian revision from `debian/changelog`. X11 was validated on Linux Mint
@@ -227,23 +228,23 @@ make run
 
 ### From a source ZIP/TAR archive
 
-Download the v0.6.0 source archive from GitHub:
+Download the v0.7.0 source archive from GitHub:
 
-- [esword4linux v0.6.0 tar.gz](https://github.com/felotrrs/esword4linux/archive/refs/tags/v0.6.0.tar.gz)
-- [esword4linux v0.6.0 zip](https://github.com/felotrrs/esword4linux/archive/refs/tags/v0.6.0.zip)
+- [esword4linux v0.7.0 tar.gz](https://github.com/felotrrs/esword4linux/archive/refs/tags/v0.7.0.tar.gz)
+- [esword4linux v0.7.0 zip](https://github.com/felotrrs/esword4linux/archive/refs/tags/v0.7.0.zip)
 
 Extract it with your file manager, or from a terminal:
 
 ```bash
-curl -L -o esword4linux-v0.6.0.tar.gz \
-  https://github.com/felotrrs/esword4linux/archive/refs/tags/v0.6.0.tar.gz
-tar -xzf esword4linux-v0.6.0.tar.gz
-cd esword4linux-0.6.0
+curl -L -o esword4linux-v0.7.0.tar.gz \
+  https://github.com/felotrrs/esword4linux/archive/refs/tags/v0.7.0.tar.gz
+tar -xzf esword4linux-v0.7.0.tar.gz
+cd esword4linux-0.7.0
 ./run.sh
 ```
 
 For the ZIP archive, replace the download and extraction commands with
-`curl -L -o esword4linux-v0.6.0.zip ...` and `unzip esword4linux-v0.6.0.zip`.
+`curl -L -o esword4linux-v0.7.0.zip ...` and `unzip esword4linux-v0.7.0.zip`.
 The command-line examples use `curl`, `tar` and `unzip`; a file manager works
 too.
 
@@ -302,7 +303,7 @@ Removal deletes only the package files. Your settings and caches are
 A source checkout has no system-wide installer and no `make uninstall` target.
 
 1. Delete the checkout folder (for example `esword4linux` or
-   `esword4linux-0.6.0`).
+   `esword4linux-0.7.0`).
 2. If you ran `make desktop`, remove the launcher and icons:
 
    ```bash
@@ -353,11 +354,14 @@ No module is indexed or decrypted automatically at startup.
 
 ## Distribution status
 
-v0.6.0 is distributed as Git source, as the GitHub tag archives, as a native
-Debian package for Ubuntu 24.04 / Linux Mint 22.x (amd64) and through the
-public Launchpad PPA [`ppa:felotrrs/esword4linux`](https://launchpad.net/~felotrrs/+archive/ubuntu/esword4linux)
-(`0.6.0-1`, noble/amd64). No AppImage, Flatpak or Snap package is provided yet.
-See [`docs/INSTALL.md`](docs/INSTALL.md#distribution-status-and-validation-matrix)
+v0.7.0 is distributed as Git source and as the GitHub tag archives. A native
+Debian package for Ubuntu 24.04 / Linux Mint 22.x (amd64) can be built and
+validated locally from this tag; binary publication through the
+[`ppa:felotrrs/esword4linux`](https://launchpad.net/~felotrrs/+archive/ubuntu/esword4linux)
+Launchpad PPA remains a separate step requiring explicit authorization (the
+PPA currently carries `0.6.0-1`). No AppImage, Flatpak or Snap package is
+provided yet. See
+[`docs/INSTALL.md`](docs/INSTALL.md#distribution-status-and-validation-matrix)
 for what was actually validated.
 
 ## Data locations

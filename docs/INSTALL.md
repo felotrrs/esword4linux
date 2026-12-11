@@ -1,11 +1,15 @@
 # Installation guide — Linux Mint, Ubuntu and Arch-based distributions
 
 This guide covers, in order of preference, the public Launchpad PPA, the native
-Debian package of **esword4linux v0.6.0** and, as an alternative, a source
+Debian package of **esword4linux v0.7.0** and, as an alternative, a source
 installation. The `.deb` and the PPA are for Debian/Ubuntu-based systems; the
 source installation also runs on Arch-based distributions with their own package
 names. All of them keep user data in the XDG directories and never modify the
 e-Sword modules folder.
+
+For v0.7.0, the source tree and tag are published, but the PPA still carries
+the 0.6.0 package. The v0.7.0 `.deb` can be built and validated locally from
+the tag; its binary publication requires separate authorization.
 
 ## Launchpad PPA (recommended on Ubuntu 24.04 LTS)
 
@@ -34,9 +38,11 @@ https://ppa.launchpadcontent.net/felotrrs/esword4linux/ubuntu noble main
 
 ### Verified target
 
-- **Ubuntu 24.04 LTS (noble), amd64**, package `0.6.0-1`.
-- **Lubuntu 24.04** was tested in a virtual machine: the APT installation
-  worked and multiple Bible, dictionary and commentary modules loaded.
+- **Ubuntu 24.04 LTS (noble), amd64**. The latest published PPA package remains
+  `0.6.0-1`; the `0.7.0-1` binary upload requires separate authorization.
+- **Lubuntu 24.04** was tested in a virtual machine with the 0.6.0 package: the
+  APT installation worked and multiple Bible, dictionary and commentary modules
+  loaded.
 - Other Ubuntu releases, other architectures and other Linux distributions are
   **not claimed as supported**.
 
@@ -113,8 +119,9 @@ The resulting package is:
 dist/deb/esword4linux_<version>_amd64.deb
 ```
 
-`<version>` is the Debian revision from `debian/changelog`; the package
-published in the PPA is `esword4linux_0.6.0-1_amd64.deb`.
+`<version>` is the Debian revision from `debian/changelog`. The latest package
+published in the PPA is `esword4linux_0.6.0-1_amd64.deb`; the `0.7.0-1`
+binary is a local validation build until publication is authorized separately.
 
 Useful variants:
 
@@ -137,7 +144,7 @@ make deb-src-verify    # also rebuilds the .deb offline
 ```
 
 Artifacts are written to `dist/src/` (`<version>` comes from
-`debian/changelog`, e.g. `0.6.0-1`):
+`debian/changelog`, e.g. `0.7.0-1`):
 
 ```text
 esword4linux_<upstream>.orig.tar.xz
@@ -194,13 +201,16 @@ Install the package you built:
 sudo apt install ./dist/deb/esword4linux_<version>_amd64.deb
 ```
 
-To install the **published** package instead, download it from the PPA pool and
-install the file:
+To install the latest **published** PPA package instead, download
+`0.6.0-1` and install the file:
 
 ```bash
 curl -L -O https://ppa.launchpadcontent.net/felotrrs/esword4linux/ubuntu/pool/main/e/esword4linux/esword4linux_0.6.0-1_amd64.deb
 sudo apt install ./esword4linux_0.6.0-1_amd64.deb
 ```
+
+The `0.7.0-1` package built locally is not published by this source/tag
+release; uploading it to the PPA requires separate authorization.
 
 Then launch **esword4linux** from the desktop menu or run:
 
@@ -260,6 +270,15 @@ pure-Python PyYAML 6.0.3. See
 [`packaging/runtime-manifest.yaml`](../packaging/runtime-manifest.yaml) for the
 full inventory and the rationale for every retained or excluded Qt component.
 
+The Debian package declares `libgcrypt20` for the native Twofish engine. The
+default is `ESWORD4LINUX_NATIVE_CRYPTO=auto`: the application uses libgcrypt
+automatically when it is available and falls back to the vendored Python
+implementation for exceptional infrastructure failures. No user configuration
+is required. `off` is the technical rollback and `required` is the strict
+diagnostic mode that fails explicitly when libgcrypt is absent or
+incompatible. The selector, manual comparison commands and rollback are
+documented in [`docs/NATIVE-CRYPTO.md`](NATIVE-CRYPTO.md).
+
 ### X11 and Wayland
 
 The private Qt runtime contains both the xcb and Wayland platform plugins plus
@@ -316,7 +335,7 @@ The commands and package names below were verified against:
 - The actual PySide6 Qt plugin `libqxcb.so` from the project virtual environment
 
 The project declares Python 3.10 or newer. Other Mint or Ubuntu releases were
-**not verified** for v0.6.0. In particular, Wayland was not verified; the
+**not verified** for v0.7.0. In particular, Wayland was not verified; the
 PySide6 package does include a Wayland platform plugin.
 
 On Python 3.14 and newer, pip skips PySide6 releases that do not publish a
@@ -378,8 +397,8 @@ without an Xorg/desktop stack they have to be installed explicitly:
 sudo pacman -S --needed python git make curl unzip
 
 # Qt runtime libraries (skip the ones your desktop already provides)
-sudo pacman -S --needed libxcb xcb-util xcb-util-cursor xcb-util-image \
-    xcb-util-keysyms xcb-util-renderutil xcb-util-wm \
+sudo pacman -S --needed libx11 libxcb xcb-util xcb-util-cursor \
+    xcb-util-image xcb-util-keysyms xcb-util-renderutil xcb-util-wm \
     libxkbcommon libxkbcommon-x11 libglvnd mesa
 ```
 
@@ -387,21 +406,41 @@ Notes specific to Arch-based systems:
 
 - The interpreter is `python`, not `python3`. `python` includes `venv` and
   `ensurepip`, so there is no `python3-venv` equivalent to install.
-- The packages above provide every library `libqxcb.so` links against:
-  `libxcb` covers the `libxcb-*`, randr, render, shape, shm and sync parts;
-  `xcb-util*` covers `libxcb-util`, `libxcb-image`, `libxcb-keysyms` and
-  `libxcb-render-util`; `xcb-util-wm` provides `libxcb-icccm`. The plugin will
-  not start without `xcb-util-cursor` (`libxcb-cursor`).
+- The package names above were checked against the official Arch package file
+  lists and against the direct `NEEDED` entries of the PySide6 6.12
+  `libqxcb.so` (2026-12-10). `libxcb` provides the core `libxcb`,
+  randr, render, shape, shm, sync, xfixes and xkb libraries; `xcb-util`
+  provides `libxcb-util`; `xcb-util-image`, `xcb-util-keysyms` and
+  `xcb-util-renderutil` provide their matching libraries; `xcb-util-wm`
+  provides `libxcb-icccm`; and `xcb-util-cursor` provides `libxcb-cursor`.
+  `libX11`/`libX11-xcb` come from `libx11`, `libxkbcommon*` from their
+  packages, and `libGL.so.1` from `libglvnd` (with a driver such as `mesa`).
+  The plugin will not start without `xcb-util-cursor`.
+- This list was **not** validated by a clean Arch or Artix installation. It is
+  a package-name check against the official repositories and the plugin's
+  direct `NEEDED` entries, not a claim that the installation was re-run.
 - If Qt still reports that the `xcb` platform plugin cannot be loaded, list
   the unresolved libraries with `ldd` (see *Qt cannot load the `xcb` platform
-  plugin* below) and find the package that provides each one. `pacman -F`
-  needs a synced file database first:
+  plugin* below) and ask pacman which package owns each one. Use pacman's own
+  file database:
 
   ```bash
-  sudo pacman -S pkgfile
-  sudo pkgfile -u
+  sudo pacman -Fy
   pacman -F <library name>
   ```
+
+  `pkgfile` is a **different** tool with its own database. If you prefer it,
+  update and query that database instead; do not mix it with `pacman -F`:
+
+  ```bash
+  sudo pacman -S --needed pkgfile
+  sudo pkgfile -u
+  pkgfile <library name>
+  ```
+
+  Do not use `pacman -Sy <package>`: it updates only part of the system and
+  can leave Arch in a partial-upgrade state. Update with `sudo pacman -Syu`
+  first if the package databases are stale.
 
 Then continue with step 2. `run.sh` creates `.venv` and installs PySide6 and
 PyYAML from PyPI exactly as on Debian/Ubuntu.
@@ -428,34 +467,34 @@ make run
 
 ### Option B — from a source ZIP/TAR archive
 
-Download the v0.6.0 source archive:
+Download the v0.7.0 source archive:
 
-- [esword4linux v0.6.0 tar.gz](https://github.com/felotrrs/esword4linux/archive/refs/tags/v0.6.0.tar.gz)
-- [esword4linux v0.6.0 zip](https://github.com/felotrrs/esword4linux/archive/refs/tags/v0.6.0.zip)
+- [esword4linux v0.7.0 tar.gz](https://github.com/felotrrs/esword4linux/archive/refs/tags/v0.7.0.tar.gz)
+- [esword4linux v0.7.0 zip](https://github.com/felotrrs/esword4linux/archive/refs/tags/v0.7.0.zip)
 
 Extract it with your file manager, or from a terminal:
 
 ```bash
-curl -L -o esword4linux-v0.6.0.tar.gz \
-  https://github.com/felotrrs/esword4linux/archive/refs/tags/v0.6.0.tar.gz
-tar -xzf esword4linux-v0.6.0.tar.gz
-cd esword4linux-0.6.0
+curl -L -o esword4linux-v0.7.0.tar.gz \
+  https://github.com/felotrrs/esword4linux/archive/refs/tags/v0.7.0.tar.gz
+tar -xzf esword4linux-v0.7.0.tar.gz
+cd esword4linux-0.7.0
 ./run.sh
 ```
 
 For the ZIP archive:
 
 ```bash
-curl -L -o esword4linux-v0.6.0.zip \
-  https://github.com/felotrrs/esword4linux/archive/refs/tags/v0.6.0.zip
-unzip esword4linux-v0.6.0.zip
-cd esword4linux-0.6.0
+curl -L -o esword4linux-v0.7.0.zip \
+  https://github.com/felotrrs/esword4linux/archive/refs/tags/v0.7.0.zip
+unzip esword4linux-v0.7.0.zip
+cd esword4linux-0.7.0
 ./run.sh
 ```
 
 The command-line examples use `curl`, `tar` and `unzip`; a graphical file
 manager and archive tool work as well. The extracted folder is named
-`esword4linux-0.6.0`.
+`esword4linux-0.7.0`.
 
 ### 3. First launch and offline use
 
@@ -519,7 +558,7 @@ application was installed from the PPA or from a `.deb`, use
 `sudo apt remove esword4linux` instead.)
 
 1. Delete the checkout directory (for example `esword4linux` or
-   `esword4linux-0.6.0`).
+   `esword4linux-0.7.0`).
 2. If you ran `make desktop`, remove the desktop entry and icons:
 
    ```bash
@@ -687,13 +726,19 @@ location.
 | Ubuntu 24.04 LTS (Lubuntu 24.04 VM) | X11 | APT from the Launchpad PPA (`0.5.2-3`) | Validated: installation and multiple Bible, dictionary and commentary modules load |
 | Linux Mint 22.3 (Ubuntu 24.04 base) | X11 | Native `.deb`, xcb plugin | Validated |
 | Linux Mint 22.3 (Ubuntu 24.04 base) | Wayland | Native `.deb`, Weston 13 headless/kiosk | Wayland plugin + window process validated; full desktop session not validated |
-| Ubuntu 24.04 LTS | X11 | Native `.deb` from a file | Not validated in a clean VM |
+| Ubuntu 24.04 LTS (clean container) | X11 via Xvfb | Native `.deb` `0.7.0-1`, upgrade from `0.6.0-1` | Validated: install/upgrade, settings preserved, default `auto` probe used libgcrypt, launcher stayed running |
 | Ubuntu 24.04 LTS | Wayland | Native `.deb` from a file | Not validated in a clean VM |
-| Artix Linux (rolling), Python 3.14.10 | X11 | Source (`./run.sh`), PySide6 6.12 | Community-tested, not validated by the project: `make test` on `main` (335 passed, 36 skipped), first run, catalog scan, and encrypted Bible, commentary, dictionary, lexicon, book and devotional modules read and indexed |
+| Artix Linux (rolling), Python 3.14.10 | X11 | Source (`./run.sh`), PySide6 6.12 | Community-tested at that time, not validated by the project and not a statement about current `main`: the `make test` run recorded then reported 335 passed, 36 skipped; first run, catalog scan, and encrypted Bible, commentary, dictionary, lexicon, book and devotional modules read and indexed |
 | Ubuntu 26.04 LTS (Lubuntu 26.04.1 VM), Python 3.14.4 | X11 | Native `.deb` built from a source snapshot, xcb plugin | Community-tested, not validated by the project: `packaging/build-deb.sh --no-lintian` succeeds (debhelper 13.31), the package installs with `apt`, no unresolved libraries in `libqxcb.so`, the launcher rejects a missing display, and all 53 module files of a real library are classified (one is a 0-byte file) |
 
 A `.deb` build is not a substitute for runtime validation. The table records
 what was actually exercised; do not claim a row that was not run.
+
+The test counts in the table are a **historical snapshot of the revision used
+in that session**, not the current project baseline. The suite grows with new
+regressions and fixes, so this table is not updated automatically by later
+commits; `README.md` and `README.es.md` link here instead of repeating the
+counts.
 
 ### Encrypted modules
 
@@ -714,6 +759,35 @@ bulk work:
 
 Wayland was not tested.
 
+## Startup diagnostics
+
+For a real-library startup measurement, copy the profile and cache so the
+application's normal configuration is untouched, then run the opt-in probe:
+
+```bash
+mkdir -p /tmp/esw-config-copy
+cp -a ~/.config/esword4linux /tmp/esw-config-copy/esword4linux
+cp -a ~/.cache/esword4linux /tmp/esw-cache-copy
+
+XDG_CONFIG_HOME=/tmp/esw-config-copy \
+XDG_CACHE_HOME=/tmp/esw-cache-copy \
+.venv/bin/python tools/startup_diagnose.py \
+  --cache-dir /tmp/esw-cache-copy \
+  --out /tmp/esw-startup-1.json
+```
+
+The tool refuses the real `~/.config/esword4linux/settings.json` and the real
+`~/.cache/esword4linux`, requires `--cache-dir`, and closes the window through
+the normal safe worker shutdown. It writes no module names, paths, text or
+keys; only counts and phase timings.
+
+Repeat 3–5 times with the same copies (warm) or with a fresh cache copy
+(cold), and share only the JSON files. The report contains phase timings and
+counts (workspaces, module opens/evictions, library/Bible loads) but never
+module text, keys, paths to private content or Bible verses. Use the worktree
+that contains the code under test; do not run the probe against the owner's
+normal profile and do not clear global system caches.
+
 ## Unresolved technical uncertainty
 
 - No full desktop Wayland compositor session (GNOME/KDE/wlroots) was available;
@@ -721,7 +795,7 @@ Wayland was not tested.
 - The Launchpad PPA was validated on a Lubuntu 24.04 virtual machine. A clean
   Ubuntu 24.04 desktop VM and a Linux Mint VM with the PPA package remain
   outstanding, as does every architecture other than amd64.
-- No upgrade from an earlier `.deb` was possible because the 0.6.0 series is the
-  first native packaging.
+- The upgrade from `0.6.0-1` to `0.7.0-1` was validated in an isolated Ubuntu
+  24.04 container, not on a full desktop VM.
 - The source installation has no `make uninstall` target; the manual commands
   above are its documented removal method.
