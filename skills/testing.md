@@ -66,7 +66,7 @@ def app():
   the enablement, the mutual exclusion and the `SearchFilters` payload.
 - **New UI areas:** the narrow-window behaviour (everything visible, wrapped in
   reading order) and the disabled state.
-- The **full suite** stays green: `make test` (582 passed, 37 skipped without
+- The **full suite** stays green: `make test` (583 passed, 36 skipped without
   a corpus at the time of writing, 2026-12-11). Of these, 56 are the
   remediation regression tests for reference navigation, module-cache
   recovery, session restore, early image rejection, semantic reference
