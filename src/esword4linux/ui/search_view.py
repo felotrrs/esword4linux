@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
 from ..core.books import BOOK_GROUPS, TESTAMENTS, book_name
 from ..core.catalog import KIND_ORDER
 from ..core.context import AppContext
+from ..core.esword.decrypt import CryptoBackendError
 from ..core.search import SearchFilters, SearchHit
 from ..core.store import (
     MODE_ALL, MODE_ANY, MODE_PHRASE, MODE_REGEX, SEARCH_MODES,
@@ -947,16 +948,17 @@ class SearchView(QWidget):
         return -1
 
     def shutdown(self) -> None:
-        """Stop the background worker before the widgets are destroyed."""
+        """Stop the background worker before the widgets are destroyed.
+
+        A worker that ignores the interruption is detached by `Worker` and is
+        never deleted while its thread is still running.
+        """
         self._closed = True
         worker = self._books_worker
         self._books_worker = None
         self._pending_books = None
         self._pending_chapters = None
-        if worker is not None:
-            if worker.isRunning():
-                worker.requestInterruption()
-                worker.wait(3000)
+        if worker is not None and worker.shutdown():
             worker.deleteLater()
 
     # ── search ───────────────────────────────────────────────────────────
@@ -1121,7 +1123,10 @@ class SearchView(QWidget):
         mod = self.ctx.module(row) if row else None
         if mod is None:
             return ""
-        page = mod.page_by_ref(ref)
+        try:
+            page = mod.page_by_ref(ref)
+        except CryptoBackendError:
+            return ""
         if page is None:
             return ""
         text = to_plain(page.raw, hint=mod.stem, codepages=mod.codepages)

@@ -23,7 +23,16 @@ REF_SCHEME = "ref:"
 CIT_SCHEME = "cit:"
 
 _BOOK_IDS = frozenset(book[0] for book in BOOKS)
-_LOOSE = re.compile(r"([1-3]?\s*[A-Za-zÁÉÍÓÚÜÑáéíóúüñ]+)\s+(\d+)(?::(\d+))?")
+#: Last-resort match for references that arrive as plain prose ("see Juan 3:16").
+#: It deliberately captures the whole fragment, including ranges, and refuses a
+#: match that is followed by reference punctuation.  Without the look-ahead a
+#: malformed link such as ``ref:Juan 3:abc`` would silently navigate to Juan 3.
+_LOOSE = re.compile(
+    r"(?<![\w])([1-3]?\s*[A-Za-zÁÉÍÓÚÜÑáéíóúüñ]+)\s+(\d{1,3})"
+    r"(?:\s*[-–—]\s*\d{1,3})?"
+    r"(?:\s*[:.,]\s*\d{1,3}(?:\s*[-–—]\s*\d{1,3})?)?"
+    r"(?![\w:\-–—])"
+)
 
 
 def reference_for_url(href: object) -> Reference | None:
@@ -55,18 +64,27 @@ def parse_any_reference(text: str | None) -> Reference | None:
     """`Reference` for a link href or plain text, or None.
 
     Accepts a `ref:` URL, a `cit:` URL, a bare reference ("Juan 3:16"), and the
-    loosely written forms that arrive from module text, then falls back to the
-    first reference-looking fragment. Navigation from the resource tree, the
-    search results and the reference menus all go through here.
+    loosely written forms that arrive from module text.  A link that already
+    carries a scheme is parsed strictly: if ``ref:Juan 3:abc`` is malformed, the
+    loose fallback must not turn it into ``ref:Juan 3``.  Only genuine prose
+    reaches the fallback. Navigation from the resource tree, the search results
+    and the reference menus all go through here.
     """
-    ref = reference_for_url(text)
-    if ref is not None or not text:
+    if not isinstance(text, str):
+        return None
+    stripped = text.strip()
+    if not stripped:
+        return None
+    lowered = stripped.lower()
+    if lowered.startswith(REF_SCHEME) or lowered.startswith(CIT_SCHEME):
+        return reference_for_url(stripped)
+    ref = reference_for_url(stripped)
+    if ref is not None:
         return ref
-    match = _LOOSE.search(text)
+    match = _LOOSE.search(stripped)
     if not match:
         return None
-    rest = f":{match.group(3)}" if match.group(3) else ""
-    return reference_for_url(f"{match.group(1)} {match.group(2)}{rest}")
+    return reference_for_url(match.group(0))
 
 
 def _reference_from_cit(payload: str) -> Reference | None:

@@ -9,6 +9,7 @@ from PySide6.QtWidgets import QLabel, QHBoxLayout, QPushButton, QVBoxLayout, QWi
 
 from ..core.books import Reference, book_name
 from ..core.context import AppContext
+from ..core.esword.decrypt import CryptoBackendError
 from ..core.reflinks import reference_for_url
 from ..core.text import to_plain
 from ..i18n import tr
@@ -107,7 +108,17 @@ class CitationPane(QWidget):
         missing: list[str] = []
         total = 0
         for ref in refs:
-            pages = self._pages(mod, ref)
+            try:
+                pages = self._pages(mod, ref)
+            except CryptoBackendError as exc:
+                key = (
+                    "error.backend_failed"
+                    if exc.reason == "operation_failed"
+                    else "error.backend_required"
+                )
+                self.browser.setHtml(f'<p class="muted">{tr(key)}</p>')
+                self.count.setText("")
+                return
             if not pages:
                 missing.append(ref.label(self.settings.locale))
                 continue

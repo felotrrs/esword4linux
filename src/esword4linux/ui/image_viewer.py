@@ -44,6 +44,7 @@ class ImageViewer(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._scale = 1.0
+        self._fit_pending = False
         self._wheel_zoom_enabled = True
         self._pan_enabled = True
         self._pan_button = Qt.LeftButton  # pan with the left button
@@ -100,11 +101,19 @@ class ImageViewer(QWidget):
         if not pixmap.isNull():
             self.image_size.emit(f"{pixmap.width()} × {pixmap.height()} px")
             self.lbl_info.setText(f"{pixmap.width()} × {pixmap.height()} px")
-            # Fit to window once the widget has its real size. A timer
-            # connected to a bound method is cancelled when the widget dies,
-            # unlike `singleShot(fn)`, which would run on a deleted item.
-            QTimer.singleShot(0, self, self.fit_to_window)
+            # A restored tab decodes its first picture while hidden: fitting
+            # against a zero-sized viewport leaves it tiny or off-screen.
+            # Defer the fit until the widget is actually shown.
+            if self.isVisible():
+                self._fit_pending = False
+                # Fit to window once the widget has its real size. A timer
+                # connected to a bound method is cancelled when the widget dies,
+                # unlike `singleShot(fn)`, which would run on a deleted item.
+                QTimer.singleShot(0, self, self.fit_to_window)
+            else:
+                self._fit_pending = True
         else:
+            self._fit_pending = False
             self.image_size.emit("")
             self.lbl_info.hide()
             self.zoom_changed.emit(self._scale)
@@ -118,9 +127,19 @@ class ImageViewer(QWidget):
             self.lbl_info.setText("")
 
     def set_image_bytes(self, data: bytes, title: str | None = None) -> bool:
-        """Load an image from bytes (PNG/JPEG/GIF...). Returns whether it succeeded."""
+        """Load a bounded image from bytes (PNG/JPEG/GIF...).
+
+        Returns whether it succeeded.  The picture limits are enforced before
+        Qt builds a pixmap, so an oversized or malformed payload is rejected
+        instead of allocating its pixels.
+        """
+        from ..core.pictures import validate_picture_bytes
+
+        picture = validate_picture_bytes(data)
+        if picture is None:
+            return False
         pixmap = QPixmap()
-        if not pixmap.loadFromData(data):
+        if not pixmap.loadFromData(picture.data):
             return False
         self.set_pixmap(pixmap, title)
         return True
@@ -152,19 +171,29 @@ class ImageViewer(QWidget):
 
     def reset_zoom(self) -> None:
         """Actual size (1:1); the image stays centered in the space."""
+        self._fit_pending = False
         self._scale = 1.0
         self._apply_zoom()
         self.view.centerOn(self._item)
 
     def fit_to_window(self) -> None:
         if self.item.pixmap().isNull():
+            self._fit_pending = False
             return
         self.view.fitInView(
             self.item, Qt.AspectRatioMode.KeepAspectRatio
         )
         tr_ = self.view.transform()
         self._scale = max(tr_.m11(), tr_.m22())
+        self._fit_pending = False
         self.zoom_changed.emit(self._scale)
+
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        if self._fit_pending and not self.item.pixmap().isNull():
+            # `set_pixmap` ran while the restored tab was hidden; the viewport
+            # now has its real size, so fit the picture exactly once.
+            self.fit_to_window()
 
     # ── event filter: wheel + pan in the viewport ──────────────────────
     def eventFilter(self, obj, event) -> None:  # type: ignore[override]

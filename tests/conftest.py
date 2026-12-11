@@ -16,6 +16,21 @@ except ImportError:  # pragma: no cover - package-style collection
 
 
 @pytest.fixture(autouse=True)
+def isolated_crypto_policy():
+    """Never leak a resolved crypto policy or counters between tests.
+
+    The suite can be run with any ``ESWORD4LINUX_NATIVE_CRYPTO`` value; each
+    test starts from the process environment and any test that simulates a
+    missing/incompatible library must set its own policy explicitly.
+    """
+    from esword4linux.core.esword import decrypt
+
+    decrypt.reset_for_tests()
+    yield
+    decrypt.reset_for_tests()
+
+
+@pytest.fixture(autouse=True)
 def isolated_user_config(tmp_path_factory, monkeypatch):
     """Never let a test touch the user's real ``settings.json``.
 

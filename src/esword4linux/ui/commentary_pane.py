@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (
     QComboBox, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget,
 )
 
+from ..core.esword.decrypt import CryptoBackendError
 from ..core.reflinks import reference_for_url
 from ..core.context import AppContext
 from ..core.refs import link_references
@@ -163,7 +164,16 @@ class CommentaryPane(QWidget):
         if mod is None:
             self.browser.setHtml(f'<p class="muted">{tr("commentary.hint")}</p>')
             return
-        comments = mod.chapter_comments(self._book, self._chapter)
+        try:
+            comments = mod.chapter_comments(self._book, self._chapter)
+        except CryptoBackendError as exc:
+            key = (
+                "error.backend_failed"
+                if exc.reason == "operation_failed"
+                else "error.backend_required"
+            )
+            self.browser.setHtml(f'<p class="muted">{tr(key)}</p>')
+            return
         if not comments:
             self.browser.setHtml(f'<p class="muted">{tr("commentary.none")}</p>')
             return

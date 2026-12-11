@@ -12,6 +12,8 @@ These guard two regressions that only appear with a real window:
 from __future__ import annotations
 
 import os
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -23,11 +25,13 @@ from PySide6.QtWidgets import QApplication, QScrollArea
 
 from esword4linux.config import Settings
 from esword4linux.ui.bible_view import BiblePane
+import esword4linux.ui.main_window as main_window_module
 from esword4linux.ui.main_window import (
     SIDEBAR_HANDLE_WIDTH,
     SIDEBAR_MIN_WIDTH,
     MainWindow,
 )
+from esword4linux.ui.tasks import Worker
 
 #: A window whose minimum is wider than this cannot be maximised on the
 #: common 1024/1280 px screens once the window manager panels are discounted.
@@ -216,6 +220,74 @@ def test_toolbar_wraps_instead_of_forcing_a_wide_window(app, make_window):
     finally:
         window.close()
         app.processEvents()
+
+
+def _blocking_worker(owner):
+    """A worker that ignores interruption until the test releases it."""
+    started = threading.Event()
+    release = threading.Event()
+
+    def task(_progress):
+        started.set()
+        release.wait(10)
+        return "late"
+
+    worker = Worker(task, owner)
+    return worker, started, release
+
+
+def test_close_detaches_a_foreground_worker_that_ignores_interruption(
+        app, make_window, monkeypatch):
+    monkeypatch.setattr(
+        main_window_module, "WORKER_SHUTDOWN_TIMEOUT_MS", 50
+    )
+    window = make_window()
+    worker, started, release = _blocking_worker(window)
+    window._worker = worker
+    worker.start()
+    assert started.wait(5)
+
+    before = time.monotonic()
+    window.close()
+    elapsed = time.monotonic() - before
+
+    assert elapsed < 2.0, "close must not block on a stuck worker"
+    assert worker.isRunning()
+    assert worker.parent() is None
+
+    # Destroying the window must not destroy the detached thread either.
+    window.deleteLater()
+    app.processEvents()
+    assert worker.isRunning()
+
+    release.set()
+    assert worker.wait(5000)
+    app.processEvents()
+
+
+def test_close_detaches_an_auxiliary_worker_that_ignores_interruption(
+        app, make_window, monkeypatch):
+    monkeypatch.setattr(
+        main_window_module, "WORKER_SHUTDOWN_TIMEOUT_MS", 50
+    )
+    window = make_window()
+    worker, started, release = _blocking_worker(window)
+    late: list[str] = []
+    worker.done.connect(late.append)
+    window._aux_workers.append(worker)
+    worker.start()
+    assert started.wait(5)
+
+    window.close()
+    assert worker.isRunning()
+    assert worker.parent() is None
+    window.deleteLater()
+    app.processEvents()
+
+    release.set()
+    assert worker.wait(5000)
+    app.processEvents()
+    assert late == []
 
 
 def test_toggling_does_not_resize_the_window(app, make_window):

@@ -74,6 +74,32 @@ _ORPHAN_PREFIX_RE = re.compile(
     r"primeiro|primeira|segundo|segunda|terceiro|terceira)\s*)$",
     re.IGNORECASE,
 )
+#: One complete HTML tag, including quoted attribute values.  The previous
+#: split capped tags at 400 characters, so a long `<img src="data:…">` was
+#: treated as prose and a reference-looking fragment inside its Base64 could be
+#: wrapped in an anchor, corrupting the data URI.
+_TAG_RE = re.compile(
+    r"""(<[A-Za-z/!?](?:[^>"']|"[^"]*"|'[^']*')*>)""",
+    re.DOTALL,
+)
+_TAG_START_RE = re.compile(r"<[A-Za-z/!?]")
+
+
+def _split_incomplete_markup(text: str) -> tuple[str, str]:
+    """Split prose at a malformed/unclosed tag-like ``<``.
+
+    Complete tags are already separated by ``_TAG_RE``.  A remaining ``<img``
+    (or similar) means the markup is truncated; the tail must stay opaque so
+    a reference-looking fragment inside its data URI is never linked.
+    """
+    pos = 0
+    while True:
+        less = text.find("<", pos)
+        if less < 0:
+            return text, ""
+        if _TAG_START_RE.match(text, less):
+            return text[:less], text[less:]
+        pos = less + 1
 
 
 def _extend_book(text: str, start: int, token: str,
@@ -234,10 +260,10 @@ def link_references(html_text: str, max_links: int = DEFAULT_LIMIT) -> str:
         return html_text
     out: list[str] = []
     depth_a = 0
-    for token in re.split(r"(<[^>]{1,400}>)", html_text):
+    for token in _TAG_RE.split(html_text):
         if token.startswith("<"):
             low = token.lower()
-            if low.startswith("<a "):
+            if re.match(r"<a(?:\s|>)", low):
                 depth_a += 1
             elif low.startswith("</a"):
                 depth_a = max(0, depth_a - 1)
@@ -246,18 +272,21 @@ def link_references(html_text: str, max_links: int = DEFAULT_LIMIT) -> str:
         if depth_a:
             out.append(token)
             continue
+        text_part, incomplete_tail = _split_incomplete_markup(token)
         chunk_out: list[str] = []
         last = 0
-        for i, span in enumerate(find_reference_spans(token, limit=max_links)):
+        for i, span in enumerate(find_reference_spans(text_part, limit=max_links)):
             if i >= max_links:
                 break
-            chunk_out.append(token[last:span.start])
+            chunk_out.append(text_part[last:span.start])
             chunk_out.append(
                 f'<a href="ref:{_escape(span.ref_text)}">{span.text}</a>'
             )
             last = span.end
-        chunk_out.append(token[last:])
+        chunk_out.append(text_part[last:])
         out.append("".join(chunk_out))
+        if incomplete_tail:
+            out.append(incomplete_tail)
     return "".join(out)
 
 

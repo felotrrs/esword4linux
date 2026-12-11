@@ -137,6 +137,35 @@ def test_reference_for_url_does_not_touch_the_full_scheme():
     assert reference_for_url("full:43:3:16") is None
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        "ref:Juan 3:abc",
+        "ref:Juan 3:16-",
+        "cit:43:3:abc",
+        "Ver Juan 3:abc",
+        "Ver Juan 3:16-",
+    ],
+)
+def test_parse_any_reference_does_not_fall_back_to_a_malformed_prefix(text):
+    from esword4linux.core.reflinks import parse_any_reference
+
+    assert parse_any_reference(text) is None
+
+
+def test_parse_any_reference_keeps_ranges_from_prose():
+    from esword4linux.core.reflinks import parse_any_reference
+
+    verse_range = parse_any_reference("Ver Juan 3:16-17.")
+    assert verse_range is not None
+    assert (verse_range.book, verse_range.chapter,
+            verse_range.verse, verse_range.verse_end) == (43, 3, 16, 17)
+    chapter_range = parse_any_reference("Génesis 1-3")
+    assert chapter_range is not None
+    assert (chapter_range.book, chapter_range.chapter,
+            chapter_range.chapter_end) == (1, 1, 3)
+
+
 # ── synthetic modules ────────────────────────────────────────────────────
 def _commentary(tmp_path, note: str):
     path = tmp_path / "comment_rvr1960x_es.cmti"

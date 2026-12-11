@@ -155,6 +155,18 @@ def test_worker_failure_shows_the_no_image_state(tmp_path):
     assert not view.image_viewer.has_image()
 
 
+def test_picture_decoded_while_hidden_is_fitted_when_shown(tmp_path):
+    path = _atlas(tmp_path, [(40, 30), (60, 50)])
+    view, app = _view(_ctx(tmp_path, path), path)
+    view.hide()
+    view.list.setCurrentRow(1)
+    app.processEvents()
+    assert view.image_viewer._fit_pending is True
+    view.show()
+    app.processEvents()
+    assert view.image_viewer._fit_pending is False
+
+
 def test_background_tab_keeps_its_picture(tmp_path):
     path = _atlas(tmp_path, [(40, 30)])
     ctx = _ctx(tmp_path, path)

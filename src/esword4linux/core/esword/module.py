@@ -17,8 +17,14 @@ from pathlib import Path
 from typing import Iterator
 
 from ..legacy_scripts import codepages_from_samples
+from .decrypt import (
+    CryptoBackendError,
+    DEFAULT_SQLITEPLUS_KEY,
+    SQLitePlusError,
+    decrypt_blocks,
+    decrypt_payload,
+)
 from .font_codepages import font_codepages_for
-from .sqliteplus import DEFAULT_SQLITEPLUS_KEY, SQLitePlusError, decrypt_payload
 
 # kind → (main table, content column)
 CONTENT_COLUMNS: dict[str, str] = {
@@ -79,6 +85,9 @@ class EswordModule:
         self._details: dict | None = None
         self._codepages: dict[int, str] | None = None
         self._graphics_index: dict[str, int] | None = None
+        #: Diagnostic route for the dispatcher; the indexer temporarily sets
+        #: this to "index" while it walks a module.
+        self._crypto_route = "full"
         if not self.path.is_file():
             raise ModuleError(f"does not exist: {self.path}")
         try:
@@ -381,9 +390,11 @@ class EswordModule:
             return ""
         if isinstance(value, (bytes, bytearray)):
             try:
-                return decrypt_payload(bytes(value), self.crypt_key).decode(
-                    "utf-8", "replace"
-                )
+                return decrypt_payload(
+                    bytes(value),
+                    self.crypt_key,
+                    route=self._crypto_route,
+                ).decode("utf-8", "replace")
             except SQLitePlusError:
                 # Some `.mapx` files store the legend encrypted but NOT
                 # compressed (UTF-16LE RTF text). The standard SQLitePlus
@@ -409,16 +420,13 @@ class EswordModule:
         if not blob:
             return None
         from ..text import decode_raw
-        from .sqliteplus import _derive_key
-        from .twofish import Twofish128
 
         try:
-            tf = Twofish128(_derive_key(self.crypt_key))
-            plain = bytearray()
-            for offset in range(0, len(blob), 16):
-                plain += tf.decrypt_block(
-                    blob[offset:offset + 16].ljust(16, b"\x00")
-                )
+            # Only the block engine is centralized; the uncompressed header
+            # and UTF-16LE interpretation remain specific to `.mapx`.
+            plain = bytearray(
+                decrypt_blocks(blob, self.crypt_key, route="mapx_legend")
+            )
             if len(plain) < 5 or plain[4] != 0x1F:
                 return None
             size = plain[1] | (plain[2] << 8) | (plain[3] << 16)
@@ -428,6 +436,9 @@ class EswordModule:
             if len(payload) % 2:
                 payload = payload[:-1]  # truncated UTF-16LE: drop remainder
             return decode_raw(payload)
+        except CryptoBackendError:
+            # `required` must not be hidden as a corrupt legend.
+            raise
         except Exception:
             return None
 
@@ -628,41 +639,65 @@ class EswordModule:
             picture = _decode_data_picture(self._picture_text_prefix(blob))
             if picture:
                 return picture
+        elif len(blob) > _PICTURE_HEADER_PROBE_INPUT:
+            # Do not decrypt a very large entry just to discover that its
+            # header already declares more pixels than the policy allows.  The
+            # 256 KiB prefix is enough for PNG/GIF/BMP and for ordinary JPEG
+            # SOF markers; an unknown header simply falls through to the full
+            # decode and the normal validation.
+            from ..pictures import MAX_PICTURE_PIXELS
+
+            prefix = self._picture_text_prefix(
+                blob, scan_bytes=_PICTURE_HEADER_PROBE_INPUT,
+            )
+            dimensions = _data_picture_dimensions(prefix)
+            if (dimensions is not None
+                    and dimensions[0] * dimensions[1] > MAX_PICTURE_PIXELS):
+                return b""
         return _decode_data_picture(self._decode(blob, column, ref))
 
-    def _picture_text_prefix(self, blob: bytes) -> str:
+    def _picture_text_prefix(self, blob: bytes,
+                             scan_bytes: int | None = None) -> str:
         """Decrypted text up to the end of the first data-URI picture.
 
         The SQLitePlus header (first block) declares the zlib size; only the
-        ciphertext needed to inflate `_PICTURE_SCAN_BYTES` is decrypted, and
-        inflation stops as soon as the data URI is closed.
+        ciphertext needed to inflate *scan_bytes* is decrypted, and inflation
+        stops as soon as the data URI is closed.  A smaller budget is used for
+        the header probe of a picture, so a valid large image is not decrypted
+        twice in full.
         """
         import zlib
 
-        from .sqliteplus import _derive_key
-        from .twofish import Twofish128
-
         if len(blob) < 16:
             return ""
-        tf = Twofish128(_derive_key(self.crypt_key))
-        plain = bytearray(tf.decrypt_block(blob[:16]))
+        limit = max(
+            16, int(_PICTURE_SCAN_BYTES if scan_bytes is None else scan_bytes)
+        )
+        # The first block is needed to read the header; only the additional
+        # blocks required by the scan budget are decrypted.  This stays a
+        # bounded partial read: it is never the full SQLitePlus payload.
+        plain = bytearray(
+            decrypt_blocks(blob[:16], self.crypt_key, route="atlas_prefix")
+        )
         if plain[4] != 0x1F:
             return ""
         compressed_size = plain[1] | (plain[2] << 8) | (plain[3] << 16)
         zlib_end = 9 + max(compressed_size - 4, 0)
         # Only the ciphertext needed for the scan budget is decrypted.
-        need = min(zlib_end, len(blob), _PICTURE_SCAN_BYTES)
+        need = min(zlib_end, len(blob), limit)
         need -= need % 16
-        while len(plain) < need:
-            plain += tf.decrypt_block(blob[len(plain):len(plain) + 16].ljust(16, b"\x00"))
+        if len(plain) < need:
+            plain += decrypt_blocks(
+                blob[len(plain):need], self.crypt_key, route="atlas_prefix"
+            )
         d_obj = zlib.decompressobj()
         payload = bytearray()
         feed = bytes(plain)[9:min(zlib_end, len(plain))]
         from ..text import decode_raw
 
         try:
-            while feed and len(payload) < _PICTURE_SCAN_BYTES:
-                payload += d_obj.decompress(feed, _PICTURE_SCAN_BYTES)
+            while feed and len(payload) < limit:
+                payload += d_obj.decompress(feed, limit)
                 feed = d_obj.unconsumed_tail
                 if _PICTURE_END_RE.search(payload) or d_obj.eof:
                     break
@@ -1124,7 +1159,13 @@ class EswordModule:
             return None
         if not row or not row["Picture"]:
             return None
-        return self._unwrap_picture(bytes(row["Picture"]))
+        data = self._unwrap_picture(bytes(row["Picture"]))
+        # The Picture column is already decoded bytes, but it still has to be
+        # a bounded, supported image before the UI hands it to Qt.
+        from ..pictures import validate_picture_bytes
+
+        picture = validate_picture_bytes(data)
+        return picture.data if picture is not None else None
 
     def pages_for_verse(self, book: int, chapter: int, verse: int) -> list[Page]:
         """Comments that apply to a verse (for display next to the text)."""
@@ -1279,36 +1320,137 @@ class EswordModule:
         ).fetchone()
         return int(row[0] or 0)
 
+    def has_chapter(self, book: int, chapter: int) -> bool:
+        """True when the module really contains this chapter.
+
+        ``chapter_count()`` is a MAX and therefore accepts gaps.  Navigation
+        must use the actual entry, not only the numeric range.
+        """
+        if self.structure != "bible":
+            return False
+        row = self.conn.execute(
+            "SELECT 1 FROM Bible WHERE Book=? AND Chapter=? LIMIT 1",
+            (book, chapter),
+        ).fetchone()
+        return row is not None
+
+    def has_verse(self, book: int, chapter: int, verse: int) -> bool:
+        """True when the module really contains this verse."""
+        if self.structure != "bible":
+            return False
+        row = self.conn.execute(
+            "SELECT 1 FROM Bible WHERE Book=? AND Chapter=? AND Verse=? LIMIT 1",
+            (book, chapter, verse),
+        ).fetchone()
+        return row is not None
+
+    def contains_reference(self, ref) -> bool:
+        """True when *ref* names an address this Bible can actually open.
+
+        This is the non-mutating check every navigation surface uses before it
+        switches tabs, creates a workspace or loads a page.  It checks the
+        effective entry, not only a numeric maximum: a Bible with chapters 1
+        and 3 does not accept chapter 2, and a chapter with verses 1 and 3 does
+        not accept verse 2.  For a range, both named endpoints must exist;
+        intermediate discontinuities are not traversed because navigation only
+        opens the starting passage and never invents missing content.  A
+        chapter-only reference is valid once that chapter exists.
+        """
+        from ..books import Reference
+
+        if not isinstance(ref, Reference) or self.structure != "bible":
+            return False
+        if ref.book not in self.books():
+            return False
+        # Directly constructed Reference objects do not pass through the
+        # parser's order checks, so enforce them here as well.
+        if ref.chapter_end is not None:
+            if ref.chapter_end < ref.chapter:
+                return False
+            if ref.verse is not None:
+                return False
+        if ref.verse_end is not None:
+            if ref.verse is None or ref.verse_end < ref.verse:
+                return False
+        if not self.has_chapter(ref.book, ref.chapter):
+            return False
+        if ref.chapter_end is not None:
+            if not self.has_chapter(ref.book, ref.chapter_end):
+                return False
+        if ref.verse is not None:
+            if not self.has_verse(ref.book, ref.chapter, ref.verse):
+                return False
+            if ref.verse_end is not None:
+                if not self.has_verse(
+                    ref.book, ref.chapter, ref.verse_end
+                ):
+                    return False
+        return True
+
 
 # `<img src="data:image/…;base64,…">` inside a stored entry (`bytes` pattern).
 # Wrapped base64 (e-Sword breaks the payload every 65 characters): blanks are
 # part of the group and removed before decoding.
-_DATA_URI_BYTES = re.compile(rb'data:image/[a-z+]+;base64,([A-Za-z0-9+/=\s]+)', re.I)
-# How much plaintext `entry_picture` prepares to reach a picture. With the
-# native backend (0.16 GB/s) this is a few milliseconds and usually covers
-# the whole data URI; with pure-Python Twofish (0.2 MB/s) it is a safety cap,
-# and the picture is only drawn up to the end of the URI (or its first band),
-# `full=True` replacing it later.
+_DATA_URI_BYTES = re.compile(
+    rb'data:image/([a-z0-9.+-]+);base64,([A-Za-z0-9+/=\s]+)', re.I
+)
+# How much plaintext `entry_picture` prepares to reach a picture. With a
+# native backend enabled (ADR 0006, not active in production yet) this is a
+# few milliseconds and usually covers the whole data URI; with the current
+# pure-Python Twofish (0.2 MB/s) it is a safety cap, and the picture is only
+# drawn up to the end of the URI (or its first band), `full=True` replacing it
+# later.
 _PICTURE_SCAN_BYTES = 4 * 1024 * 1024
+#: Bounded plaintext prefix used only to reject an over-pixel picture before a
+#: full decrypt.  It is deliberately smaller than the normal scan budget.
+_PICTURE_HEADER_PROBE_INPUT = 256 * 1024
 # The data URI ends at the closing quote of `src="data:image/…"`.
 _PICTURE_END_RE = re.compile(rb'data:image/[a-z+]+;base64,[A-Za-z0-9+/=\s]+"', re.I)
 
 
 
-def _decode_data_picture(text: str) -> bytes:
-    """Bytes of the first `<img src="data:image/…">` in *text*, or b""."""
-    import base64
+def _data_picture_dimensions(text: str) -> tuple[int, int] | None:
+    """Declared dimensions of the first data-URI picture in *text*, or None.
 
+    Only the Base64 prefix is decoded; this is the early gate used before a
+    full atlas entry is decrypted.  A truncated/unknown header returns None so
+    the caller falls back to the normal full validation.
+    """
+    if not text:
+        return None
+    match = _DATA_URI_BYTES.search(text.encode("utf-8", "replace"))
+    if not match:
+        return None
+    declared = f"image/{match.group(1).decode('ascii', 'ignore').lower()}"
+    from ..pictures import probe_picture_dimensions
+
+    return probe_picture_dimensions(
+        match.group(2).decode("ascii", "ignore"),
+        declared_mime=declared,
+    )
+
+
+def _decode_data_picture(text: str) -> bytes:
+    """Bytes of the first validated `<img src="data:image/…">` in *text*.
+
+    The atlas path reaches this function with the whole entry decrypted, so
+    the Base64 limits and the image header/dimension checks must run here,
+    before ``QImage.loadFromData`` ever sees the bytes.
+    """
     match = _DATA_URI_BYTES.search(text.encode("utf-8", "replace"))
     if not match:
         return b""
-    payload = re.sub(rb"\s+", b"", match.group(1))
-    # The prefix may end mid-quantum (scan budget): keep whole 4-char groups.
-    payload = payload[: len(payload) // 4 * 4]
-    try:
-        return base64.b64decode(payload, validate=True)
-    except (ValueError, TypeError):
-        return b""
+    declared = f"image/{match.group(1).decode('ascii', 'ignore').lower()}"
+    from ..pictures import decode_picture_payload
+
+    picture = decode_picture_payload(
+        match.group(2).decode("ascii", "ignore"),
+        declared_mime=declared,
+        # The prefix may end mid-quantum (scan budget): keep whole 4-char
+        # groups instead of rejecting the truncated picture.
+        allow_partial_quantum=True,
+    )
+    return picture.data if picture is not None else b""
 
 
 KIND_BY_STRUCTURE = {

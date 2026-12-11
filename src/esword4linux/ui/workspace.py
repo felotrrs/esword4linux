@@ -38,6 +38,9 @@ class Workspace(QWidget):
         self.main_rel = ""
         self.main_kind = ""
         self._library: LibraryView | None = None
+        #: Saved state whose module was not in the catalog yet (startup runs
+        #: before the metadata scan).  ``reload_modules`` retries it.
+        self._pending_state: dict | None = None
         # Independent reference Bible for non-Bible workspaces
         self._ref_bible_rel: str = ""
 
@@ -78,6 +81,7 @@ class Workspace(QWidget):
         if row is None:
             self.stack.setCurrentWidget(self.placeholder)
             return
+        self._pending_state = None
         if (row["rel_path"] == self.main_rel and self.main_kind == row["kind"]
                 and (row["kind"] == "bible" or self._library is not None)
                 and not ref):
@@ -118,7 +122,22 @@ class Workspace(QWidget):
         asynchronously, so every selector built from an empty catalog at
         startup must be refreshed without restarting the application.
         """
-        self.bible.reload_modules()
+        if self._pending_state:
+            rel = self._pending_state.get("main_rel") or ""
+            row = self.ctx.catalog.by_rel_path(rel) if rel else None
+            if row is not None:
+                state = self._pending_state
+                self._pending_state = None
+                # Re-applies the whole saved state, not only the main module:
+                # commentary, parallel columns and split sizes must survive the
+                # deferred restoration too.
+                self.apply_state(state)
+        # A non-Bible workspace keeps a hidden BiblePane; its selectors are
+        # rebuilt when that pane becomes the main resource (load_module).  Do
+        # not probe Strong/commentary for every restored dictionary: with a
+        # large session that dominated the startup reload.
+        if self.is_bible():
+            self.bible.reload_modules()
         if self._library is not None:
             self._library.reload_modules()
 
@@ -164,6 +183,15 @@ class Workspace(QWidget):
         self._ref_bible_rel = data.get("ref_bible_rel") or ""
         rel = data.get("main_rel") or ""
         row = self.ctx.catalog.by_rel_path(rel) if rel else None
+        if row is None and rel:
+            # The window is restored before the metadata scan.  Keep the
+            # requested resource instead of silently replacing it with a Bible
+            # (that used to turn a restored dictionary into a different tab).
+            self.main_rel = rel
+            self.main_kind = ""
+            self._pending_state = dict(data)
+            self.stack.setCurrentWidget(self.placeholder)
+            return
         if row is None:
             row = self.ctx.catalog.by_rel_path(self.settings.bible_module)
         if row is None:

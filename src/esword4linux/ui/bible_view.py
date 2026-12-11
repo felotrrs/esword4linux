@@ -28,6 +28,7 @@ from ..core.books import Reference, book_name
 from ..core.commentary import best_commentary
 from ..core.compare_reader import build_compare_table
 from ..core.context import AppContext
+from ..core.esword.decrypt import CryptoBackendError
 from ..core.refchain import parse_reference_chain
 from ..core.reflinks import reference_for_url
 from ..core.text import snippet, to_plain, to_rich
@@ -583,7 +584,16 @@ class BiblePane(QWidget):
         self._current = Reference(int(book_id), int(chapter), anchor)
         label = self._current.label(self.settings.locale)
         self.primary.document().setDefaultStyleSheet(self._css())
-        self.primary.setHtml(self._render_chapter(mod, int(book_id), int(chapter)))
+        try:
+            chapter_html = self._render_chapter(mod, int(book_id), int(chapter))
+        except CryptoBackendError as exc:
+            key = (
+                "error.backend_failed"
+                if exc.reason == "operation_failed"
+                else "error.backend_required"
+            )
+            chapter_html = f'<p class="muted">{tr(key)}</p>'
+        self.primary.setHtml(chapter_html)
         self.primary.clear_cache()
 
         if self.parallel.isChecked():
@@ -775,23 +785,8 @@ class BiblePane(QWidget):
             return None
         row = self._active_module()
         mod = self.ctx.module(row) if row else None
-        if mod is None or mod.structure != "bible":
+        if mod is None or not mod.contains_reference(ref):
             return None
-        if ref.book not in mod.books():
-            return None
-        chapters = mod.chapter_count(ref.book)
-        if not 1 <= ref.chapter <= chapters:
-            return None
-        if ref.chapter_end is not None:
-            if not ref.chapter <= ref.chapter_end <= chapters:
-                return None
-        if ref.verse is not None:
-            verses = mod.verse_count(ref.book, ref.chapter)
-            if not 1 <= ref.verse <= verses:
-                return None
-            if ref.verse_end is not None:
-                if not ref.verse <= ref.verse_end <= verses:
-                    return None
         return ref
 
     def can_navigate(self, ref: Reference) -> bool:

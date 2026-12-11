@@ -473,3 +473,30 @@ def test_citation_pane_real_middle_click_opens_new_workspace(window):
     assert copy is not original
     assert copy.is_bible()
     assert copy.bible._current == Reference(43, 3, 16)
+
+
+def test_comparison_table_real_middle_click_opens_a_new_workspace(window):
+    """The compare band owns its browser: drive the real mouse path, not emit()."""
+    pane = window._active_workspace().bible
+    pane.set_compare_columns(["bible_test.bblx"])
+    band = pane.compare_view._bands[0]
+    band.browser.setHtml('<p><a href="ref:Juan 3:16">Juan 3:16</a></p>')
+    window.resize(1200, 900)
+    window.show()
+    _app().processEvents()
+    original = window._active_workspace()
+    count = len(window._workspaces)
+
+    pos = _anchor_center(band.browser, "ref:Juan 3:16")
+    QTest.mouseClick(
+        band.browser.viewport(),
+        Qt.MouseButton.MiddleButton,
+        Qt.KeyboardModifier.NoModifier,
+        pos,
+    )
+    _app().processEvents()
+
+    assert len(window._workspaces) == count + 1
+    copy = window.tabs.currentWidget()
+    assert copy is not original
+    assert copy.bible._current == Reference(43, 3, 16)

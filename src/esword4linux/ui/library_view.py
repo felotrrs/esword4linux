@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import base64
 from collections import OrderedDict
 import html as _html
 import re
@@ -15,6 +14,8 @@ from PySide6.QtWidgets import (
 )
 
 from ..core.context import AppContext
+from ..core.esword.decrypt import CryptoBackendError
+from ..core.esword.module import ModuleError
 from ..core.refs import link_references
 from ..core.text import to_rich
 from ..i18n import tr
@@ -40,18 +41,29 @@ def _qt_destroyed(widget) -> bool:
     return False
 
 
-_DATA_PICTURE = re.compile(r'<img\b[^>]*src="data:image/[a-z+]+;base64,([A-Za-z0-9+/=]+)"', re.I)
+_DATA_PICTURE = re.compile(
+    r'<img\b[^>]*src="data:image/([a-z0-9.+-]+);base64,([A-Za-z0-9+/=]+)"',
+    re.I,
+)
 
 
 def _embedded_picture(html: str) -> bytes:
-    """First picture embedded in rendered HTML as a base64 data URI, or b""."""
+    """First validated picture embedded in rendered HTML, or b"".
+
+    ``to_rich`` has already validated the data URI, but this second check is
+    deliberate: it also covers callers that pass rendered HTML from another
+    source, and it keeps the UI from decoding an unbounded Base64 string.
+    """
+    from ..core.pictures import decode_picture_payload
+
     match = _DATA_PICTURE.search(html)
     if not match:
         return b""
-    try:
-        return base64.b64decode(match.group(1), validate=True)
-    except (ValueError, TypeError):
-        return b""
+    picture = decode_picture_payload(
+        match.group(2),
+        declared_mime=f"image/{match.group(1).lower()}",
+    )
+    return picture.data if picture is not None else b""
 
 
 class LibraryView(QWidget):
@@ -90,6 +102,20 @@ class LibraryView(QWidget):
         self._filter_timer.timeout.connect(self._load_entries)
         self._build_ui()
         self._load_entries()
+
+    def _current_module(self):
+        """The module this view must use *now*.
+
+        ``AppContext`` keeps a bounded LRU and closes the evicted
+        ``EswordModule``.  A view restored from a session can outlive that
+        eviction; asking the context again reopens the module instead of
+        silently operating on a closed SQLite connection (``page_by_ref``
+        returns ``None`` in that case, so the selection looked stuck).
+        """
+        mod = self.ctx.module(self.module_row)
+        if mod is not None:
+            self.mod = mod
+        return mod
 
     # ── UI ───────────────────────────────────────────────────────────────
     def _build_ui(self) -> None:
@@ -352,6 +378,12 @@ class LibraryView(QWidget):
         If the view was built while the catalog had no Bible at all, this also
         creates the selector that ``_build_ui`` could not create.
         """
+        if self.mod is None:
+            # The view may have been built while the module could not be
+            # opened (cold catalog or a transient read error).  Retry once the
+            # catalog is complete instead of leaving an empty panel forever.
+            if self._current_module() is not None:
+                self._load_entries()
         bibles = self.ctx.bibles()
         if not bibles:
             return
@@ -419,30 +451,53 @@ class LibraryView(QWidget):
 
     # ── data ─────────────────────────────────────────────────────────────
     def _load_entries(self, prefix: str | None = None, contains: bool = True) -> None:
+        mod = self._current_module()
+        entries: list[tuple[str, str]] = []
+        # If the module was evicted, `list_entries` used to raise with the
+        # signals still blocked: after that every click on the list was dead.
+        # Always restore the signal state, and show the failure instead of
+        # leaving an empty or frozen panel.
         self.list.blockSignals(True)
-        self.list.clear()
-        if self.mod is None:
-            self.list.blockSignals(False)
-            self.detail.setHtml(f'<p class="muted">{tr("lib.empty")}</p>')
+        try:
+            self.list.clear()
+            if mod is None:
+                self.detail.setHtml(f'<p class="muted">{tr("lib.empty")}</p>')
+                return
+            if prefix is None:
+                prefix = self.filter.text().strip()
+            try:
+                entries = mod.list_entries(
+                    prefix=prefix, limit=MAX_ENTRIES, contains=contains
+                )
+            except (ModuleError, OSError, ValueError):
+                self.detail.setHtml(f'<p class="muted">{tr("lib.error")}</p>')
+                return
+            for ref, label in entries:
+                # For maps/illustrations, show the pixel size next to the title
+                # in the entry list.
+                if self._pictures:
+                    picture = mod.map_picture(ref)
+                    if picture:
+                        # Read the declared dimensions from the header; a full
+                        # Qt decode for every entry would put the map list (and
+                        # a restored map tab at startup) on the UI thread.
+                        from ..core.images import image_size
+
+                        width, height = image_size(picture)
+                        if width and height:
+                            label = f"{label} ({width} × {height} px)"
+                item = QListWidgetItem(label or ref)
+                item.setData(Qt.UserRole, ref)
+                self.list.addItem(item)
+            total = self.module_row.get("entries") or 0
+            self.count_label.setText(f"{len(entries)} / {total}")
+            if not entries:
+                self.detail.setHtml(f'<p class="muted">{tr("lib.empty")}</p>')
+        except (ModuleError, OSError, ValueError):
+            self.detail.setHtml(f'<p class="muted">{tr("lib.error")}</p>')
             return
-        if prefix is None:
-            prefix = self.filter.text().strip()
-        entries = self.mod.list_entries(prefix=prefix, limit=MAX_ENTRIES, contains=contains)
-        for ref, label in entries:
-            # For maps/illustrations, show the pixel size next to the title
-            # in the entry list.
-            if self._pictures:
-                picture = self.mod.map_picture(ref)
-                if picture:
-                    pixmap = QPixmap()
-                    if pixmap.loadFromData(picture):
-                        label = f"{label} ({pixmap.width()} × {pixmap.height()} px)"
-            item = QListWidgetItem(label or ref)
-            item.setData(Qt.UserRole, ref)
-            self.list.addItem(item)
-        self.list.blockSignals(False)
-        total = self.module_row.get("entries") or 0
-        self.count_label.setText(f"{len(entries)} / {total}")
+        finally:
+            self.list.blockSignals(False)
         if entries:
             target = 0
             if self.initial_ref:
@@ -452,8 +507,6 @@ class LibraryView(QWidget):
                         break
                 self.initial_ref = None
             self.list.setCurrentRow(target)
-        else:
-            self.detail.setHtml(f'<p class="muted">{tr("lib.empty")}</p>')
 
     def _jump_letter(self, letter: str) -> None:
         self.filter.setText(letter)
@@ -461,24 +514,44 @@ class LibraryView(QWidget):
         self._load_entries(prefix=letter, contains=False)
 
     def _on_select(self, current: QListWidgetItem | None, _previous=None) -> None:
-        if current is None or self.mod is None:
+        mod = self._current_module()
+        if current is None or mod is None:
             return
         ref = current.data(Qt.UserRole)
         self._current_ref = ref
-        if self._pictures and self.mod.kind == "maps" and self.mod.structure not in ("maps",):
+        if self._pictures and mod.kind == "maps" and mod.structure not in ("maps",):
             # Picture atlases store the image inside a huge entry: cached
             # pictures swap instantly, the rest are decrypted and decoded in
             # a worker that reports back to `_on_decoded_picture`.
             if self._picture_pixmaps.get(ref) is not None:
+                # A decode for another entry may still be in flight.  Drop its
+                # result instead of letting it overwrite this cached picture.
+                self._picture_pending = None
                 self._show_picture(ref)
                 return
             self._request_picture(ref)
             return
-        page = self.mod.page_by_ref(ref)
+        try:
+            page = mod.page_by_ref(ref)
+        except CryptoBackendError as exc:
+            self.detail.setHtml(
+                f'<p class="muted">{tr(self._backend_error_key(exc))}</p>'
+            )
+            if self._pictures:
+                self._show_picture_error(ref)
+            return
         if page is None:
             self.detail.setHtml(f'<p class="muted">{tr("lib.no_selection")}</p>')
+            if self._pictures:
+                self._show_picture_error(ref)
             return
         self._show_page(page)
+
+    @staticmethod
+    def _backend_error_key(exc: CryptoBackendError) -> str:
+        if exc.reason == "operation_failed":
+            return "error.backend_failed"
+        return "error.backend_required"
 
     def _request_picture(self, ref: str) -> None:
         """Decrypt and decode an atlas picture off the UI thread.
@@ -492,10 +565,13 @@ class LibraryView(QWidget):
         runner = getattr(self.ctx, "run_auxiliary", None)
         if not path or runner is None:
             # Tests and the CLI context: synchronously, without a worker.
-            image = self._load_picture_image(self.mod, ref) if self.mod else None
+            mod = self._current_module()
+            image = self._load_picture_image(mod, ref) if mod else None
             if image is not None:
                 self._remember_picture(ref, QPixmap.fromImage(image))
                 self._show_picture(ref)
+            else:
+                self._show_picture_error(ref)
             self._set_picture_state("")
             return
 
@@ -532,15 +608,22 @@ class LibraryView(QWidget):
 
     @staticmethod
     def _load_picture_image(mod, ref: str):
-        """Worker step: decrypt the entry and decode the picture."""
+        """Worker step: decrypt the entry and decode the picture.
+
+        ``entry_picture`` already validates the source bytes; validating again
+        here is the last gate before Qt allocates the pixel buffer.
+        """
         from PySide6.QtCore import QByteArray
         from PySide6.QtGui import QImage
 
+        from ..core.pictures import validate_picture_bytes
+
         picture = mod.entry_picture(ref, full=True) if mod is not None else b""
-        if not picture:
+        validated = validate_picture_bytes(picture)
+        if validated is None:
             return None
         image = QImage()
-        image.loadFromData(QByteArray(picture))
+        image.loadFromData(QByteArray(validated.data))
         return image
 
     def _remember_picture(self, ref: str, pixmap: QPixmap) -> None:
@@ -575,19 +658,27 @@ class LibraryView(QWidget):
         self.detail.verticalScrollBar().setValue(0)
 
     def _show_page(self, page) -> None:
+        mod = self._current_module()
+        if mod is None:
+            self.detail.setHtml(f'<p class="muted">{tr("lib.error")}</p>')
+            return
         css = document_css_for(self.settings)
         parts = [f"<style>{css}</style>"]
         parts.append(f'<div class="entry-title">{_html.escape(page.title)}</div>')
-        if page.book and self.mod and self.mod.structure == "commentary":
+        if page.book and mod.structure == "commentary":
             parts.append(
                 f'<p class="muted"><a href="ref:'
                 f'{_html.escape(page.title, quote=True)}">{tr("common.open")} →</a></p>'
             )
-        body = link_references(to_rich(page.raw, hint=self.mod.stem if self.mod else "", codepages=self.mod.codepages if self.mod else None))
+        body = link_references(to_rich(
+            page.raw,
+            hint=mod.stem,
+            codepages=mod.codepages,
+        ))
         is_maps = self._pictures
         has_img = False
         if is_maps:
-            pixmap = self.mod.map_picture(page.ref)
+            pixmap = mod.map_picture(page.ref)
             if not pixmap:
                 # `.refx` atlases keep the picture as a base64 data URI in the
                 # page text (the sanitizer already accepted it).
@@ -662,7 +753,9 @@ class LibraryView(QWidget):
 
     def _on_anchor(self, url) -> None:
         if url.scheme() == "ref":
-            self.open_reference.emit(url.path() or url.toString()[4:])
+            # Keep the scheme: `parse_any_reference` must parse a link strictly
+            # instead of falling back to a loose prefix of a malformed href.
+            self.open_reference.emit(url.toString())
 
     def set_open_targets(self, targets) -> None:
         """Workspaces offered by the reference menu of the entry view."""

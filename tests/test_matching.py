@@ -101,6 +101,73 @@ def test_link_references_skips_existing_anchors():
     assert 'href="ref:Salmos 23"' in out
 
 
+def test_link_references_never_edits_a_long_data_uri():
+    """A reference-looking fragment inside Base64 must stay inside the img."""
+    payload = ("QUJD" * 160) + "+2P8" + ("REVG" * 160)
+    tag = f'<img src="data:image/jpeg;base64,{payload}" width="240">'
+    html = f"<p>Antes {tag} Después Juan 3:16</p>"
+    out = link_references(html)
+    assert tag in out
+    assert out.count("<img") == 1
+    assert 'href="ref:Juan 3:16"' in out
+    assert out.count('href="ref:') == 1
+
+
+def test_link_references_handles_quoted_gt_inside_a_tag():
+    html = '<span title="a > b">Juan 3:16</span>'
+    out = link_references(html)
+    assert out.startswith('<span title="a > b">')
+    assert 'href="ref:Juan 3:16"' in out
+
+
+def test_link_references_does_not_edit_an_unclosed_image_tag():
+    payload = ("QUJD" * 160) + "+2P8" + ("REVG" * 160)
+    # The closing quote and '>' are missing: the tail is malformed markup.
+    html = f'<p>Antes <img src="data:image/jpeg;base64,{payload}'
+    out = link_references(html)
+    assert payload in out
+    assert "<a " not in out
+
+
+def test_link_references_does_not_edit_an_unclosed_quote_tag():
+    payload = ("QUJD" * 160) + "+2P8" + ("REVG" * 160)
+    html = f'<p>Antes <img src="data:image/jpeg;base64,{payload}> Después Juan 3:16</p>'
+    out = link_references(html)
+    assert payload in out
+    assert "<a " not in out
+
+
+def test_link_references_handles_unquoted_malformed_delimiter():
+    tag = '<img src=data:image/jpeg;base64,AAAA+2P8AAAA>'
+    out = link_references(f"<p>Antes {tag} Después Juan 3:16</p>")
+    assert tag in out
+    assert 'href="ref:Juan 3:16"' in out
+
+
+def test_link_references_keeps_ordinary_less_than_text():
+    html = "<p>1 < 2 y Juan 3:16</p>"
+    out = link_references(html)
+    assert "1 < 2" in out
+    assert 'href="ref:Juan 3:16"' in out
+
+
+def test_link_references_large_bounded_data_uri():
+    payload = ("QUJD" * 75_000) + "+2P8"  # ~300 KiB, not a resource bomb
+    tag = f'<img src="data:image/jpeg;base64,{payload}">'
+    out = link_references(f"<p>Antes {tag} Después Juan 3:16</p>")
+    assert tag in out
+    assert 'href="ref:Juan 3:16"' in out
+
+
+def test_link_references_keeps_two_consecutive_image_tags():
+    first = '<img src="data:image/png;base64,' + ("QUJD" * 160) + '+2P8' + '">'
+    second = '<img src="data:image/jpeg;base64,' + ("REVG" * 160) + '+2P8' + '">'
+    out = link_references(f"<p>Dos: {first}{second} Fin Juan 3:16</p>")
+    assert first in out and second in out
+    assert out.count("<img") == 2
+    assert 'href="ref:Juan 3:16"' in out
+
+
 # ── pairing and Strong ───────────────────────────────────────────────────
 pytestmark_corpus = requires_corpus
 

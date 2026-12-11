@@ -37,6 +37,17 @@ def _sqliteplus(plain: bytes, key: str = KEY) -> bytes:
     return b"".join(tf.encrypt_block(bytes(body[i:i + 16])) for i in range(0, len(body), 16))
 
 
+@pytest.fixture(autouse=True)
+def _auto_policy(monkeypatch):
+    """These tests exercise the dispatcher; auto is the meaningful baseline."""
+    monkeypatch.setenv("ESWORD4LINUX_NATIVE_CRYPTO", "auto")
+    from esword4linux.core.esword import decrypt
+
+    decrypt.reset_for_tests()
+    yield
+    decrypt.reset_for_tests()
+
+
 @pytest.fixture
 def native_available():
     if not native_crypto.available():
@@ -45,7 +56,11 @@ def native_available():
 
 
 def _disable_native(monkeypatch):
-    monkeypatch.setattr(native_crypto, "available", lambda: False)
+    monkeypatch.setattr(
+        native_crypto,
+        "probe",
+        lambda: native_crypto.ProbeResult(False, "missing", None, "test"),
+    )
 
 
 @pytest.mark.parametrize("backend", ["native", "vendored"])
@@ -113,29 +128,61 @@ def test_concurrent_decryption(native_available):
     assert results and all(results)
 
 
-_CLEAR_CACHE = native_crypto.available.cache_clear
+def test_concurrent_decryption_with_different_keys(native_available):
+    """One handle per (thread, key): two keys in parallel must not interfere."""
+    payload = bytes(range(256)) * 200
+    keys = ("Heb_4:12", "another-16-byte!")
+    cipher = {}
+    for key in keys:
+        tf = Twofish128(_derive_key(key))
+        cipher[key] = b"".join(
+            tf.encrypt_block(payload[offset:offset + 16])
+            for offset in range(0, len(payload), 16)
+        )
+    results: list[bool] = []
+    errors: list[BaseException] = []
 
+    def worker(key: str) -> None:
+        try:
+            for _ in range(10):
+                results.append(
+                    native_crypto.decrypt_blocks(cipher[key], key) == payload
+                )
+        except BaseException as exc:  # noqa: BLE001 — reported below
+            errors.append(exc)
+        finally:
+            native_crypto.close_thread_handles()
 
-@pytest.fixture(autouse=True)
-def _reset_backend_cache():
-    # The direct function: `monkeypatch` may replace `available` itself, and
-    # teardown runs before the replacement is undone.
-    _CLEAR_CACHE()
-    yield
-    _CLEAR_CACHE()
+    threads = [
+        threading.Thread(target=worker, args=(key,))
+        for key in keys
+        for _ in range(4)
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=60)
+    assert not errors
+    assert results and all(results)
 
 
 def test_incompatible_library_is_rejected(monkeypatch):
     """A library implementing the other Twofish variant must not be used."""
-    real_decrypt = native_crypto._decrypt
+    real_decrypt = native_crypto._decrypt_with
 
-    def wrong_variant(blob, key):
-        out = real_decrypt(blob, key)
-        return None if out is None else bytes(b ^ 0xFF for b in out)
+    def wrong_variant(lib, handle, data):
+        out = real_decrypt(lib, handle, data)
+        return bytes(b ^ 0xFF for b in out)
 
-    # The vector check runs through `_decrypt`; a wrong variant fails it.
-    monkeypatch.setattr(native_crypto, "_decrypt", wrong_variant)
+    # The vector/self-check runs through `_decrypt_with`; a wrong variant
+    # must make the probe fail instead of producing garbage.
+    monkeypatch.setattr(native_crypto, "_decrypt_with", wrong_variant)
+    native_crypto.reset_for_tests()
     assert native_crypto._is_compatible() is False
-    monkeypatch.setattr(native_crypto, "available", lambda: False)
+    monkeypatch.setattr(
+        native_crypto,
+        "probe",
+        lambda: native_crypto.ProbeResult(False, "incompatible", None, "test"),
+    )
     assert native_crypto.backend_name() is None
     assert native_crypto.decrypt_blocks(b"\x00" * 16, KEY) == _pure(b"\x00" * 16)

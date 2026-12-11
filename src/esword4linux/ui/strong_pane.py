@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..core.context import AppContext
+from ..core.esword.decrypt import CryptoBackendError
 from ..core.reflinks import reference_for_url
 from ..core.refs import link_references
 from ..core.text import to_plain
@@ -152,7 +153,16 @@ class StrongPane(QWidget):
         if not self._code:
             self.browser.setHtml(f'<p class="muted">{tr("strong.hint")}</p>')
             return
-        title, body = self.ctx.strong.entry(self._code)
+        try:
+            title, body = self.ctx.strong.entry(self._code)
+        except CryptoBackendError as exc:
+            key = (
+                "error.backend_failed"
+                if exc.reason == "operation_failed"
+                else "error.backend_required"
+            )
+            self.browser.setHtml(f'<p class="muted">{tr(key)}</p>')
+            return
         if not body:
             self.browser.setHtml(
                 f'<p class="muted">{tr("strong.not_found", code=_html.escape(self._code))}</p>'

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import string
+import traceback
 from pathlib import Path
 
 from PySide6.QtCore import QByteArray, QSize, Qt, QTimer
@@ -31,7 +32,7 @@ from .search_view import SearchView
 from .sidebar import Sidebar
 from .rich_browser import RichBrowser
 from .tab_bar import ColoredTabBar
-from .tasks import Worker
+from .tasks import DEFAULT_SHUTDOWN_TIMEOUT_MS, Worker
 from .theme import palette, ui_stylesheet
 from .workspace import Workspace
 from .entry_dialog import EntryDialog
@@ -43,6 +44,9 @@ from .about_dialog import AboutDialog
 FIXED_TABS = 1
 SIDEBAR_MIN_WIDTH = 240
 SIDEBAR_HANDLE_WIDTH = 15
+#: Bound for interrupting workers while the window closes.  A worker that
+#: ignores the request is detached instead of being destroyed in flight.
+WORKER_SHUTDOWN_TIMEOUT_MS = DEFAULT_SHUTDOWN_TIMEOUT_MS
 
 TAB_COLORS = [
     "#c9973f", "#4a7fb5", "#5f9a6b", "#b5564a",
@@ -292,7 +296,8 @@ class MainWindow(QMainWindow):
         return letter, tr("workspace.default_name", letter=letter)
 
     def _add_workspace(self, name: str | None = None, color: str | None = None,
-                       state: dict | None = None, activate: bool = True) -> Workspace:
+                       state: dict | None = None, activate: bool = True,
+                       refresh_targets: bool = True) -> Workspace:
         auto_letter = ""
         if name is None:
             auto_letter, name = self._next_name()
@@ -325,7 +330,8 @@ class MainWindow(QMainWindow):
         self._workspaces.append(ws)
         if activate:
             self.tabs.setCurrentIndex(idx)
-        self._refresh_open_targets()
+        if refresh_targets:
+            self._refresh_open_targets()
         return ws
 
     def _workspace_id(self, ws: Workspace) -> str:
@@ -387,28 +393,41 @@ class MainWindow(QMainWindow):
         if target == "new":
             # If a Bible workspace exists, copy its layout. If there is none,
             # create a fresh Bible workspace from the default module and leave
-            # the current (possibly non-Bible) workspace untouched.
-            if any(ws.is_bible() for ws in self._workspaces):
-                source = self._bible_workspace()
+            # the current (possibly non-Bible) workspace untouched.  Validate
+            # first: an invalid reference must not leave a new empty tab.
+            source = self._existing_bible_workspace()
+            if source is not None:
                 if not source.bible.can_navigate(ref):
                     self.statusBar().showMessage(tr("reference.not_found"), 4000)
                     return
-                copy = self._duplicate_workspace(source)
-                copy.bible.navigate_reference(ref)
+                copy = None
+                try:
+                    copy = self._duplicate_workspace(source)
+                    moved = copy.bible.navigate_reference(ref)
+                except Exception:
+                    # Keep the reference: the duplicate may already have added
+                    # its tab, and the rollback must be able to close it.
+                    moved = False
             else:
-                default = self.ctx.catalog.by_rel_path(self.settings.bible_module)
-                if default is None:
-                    bibles = self.ctx.bibles()
-                    default = bibles[0] if bibles else None
-                if default is None:
+                default = self._default_bible_row()
+                if default is None or not self._bible_accepts(default, ref):
                     self.statusBar().showMessage(tr("reference.not_found"), 4000)
                     return
-                copy = self._add_workspace()
-                copy.set_main(default)
-                self._refresh_open_targets()
-                if not copy.bible.navigate_reference(ref):
-                    self.statusBar().showMessage(tr("reference.not_found"), 4000)
-                    return
+                copy = None
+                try:
+                    copy = self._add_workspace()
+                    copy.set_main(default)
+                    self._refresh_open_targets()
+                    moved = copy.bible.navigate_reference(ref)
+                except Exception:
+                    moved = False
+            if not moved:
+                # Validation and navigation normally agree; close the copy if a
+                # module changed underneath us so no empty tab is left behind.
+                if copy is not None:
+                    self._discard_workspace(copy)
+                self.statusBar().showMessage(tr("reference.not_found"), 4000)
+                return
             idx = self._workspace_index(copy)
             if idx >= 0:
                 self.tabs.setCurrentIndex(idx)
@@ -576,33 +595,119 @@ class MainWindow(QMainWindow):
         dialog = EntryDialog(self.ctx, row, ref, self)
         dialog.exec()
 
-    def _bible_workspace(self) -> Workspace:
+    def _existing_bible_workspace(self) -> Workspace | None:
+        """The active Bible tab, or the first one; never creates or mutates."""
         ws = self._current_workspace()
         if ws is not None and ws.is_bible():
             return ws
         for candidate in self._workspaces:
             if candidate.is_bible():
                 return candidate
-        ws = ws or self._add_workspace()
-        default = self.ctx.catalog.by_rel_path(self.settings.bible_module)
-        if default is None:
-            bibles = self.ctx.bibles()
-            default = bibles[0] if bibles else None
-        if default:
-            ws.set_main(default)
+        return None
+
+    def _default_bible_row(self) -> dict | None:
+        """The Bible used for a new reading workspace, or None."""
+        row = self.ctx.catalog.by_rel_path(self.settings.bible_module)
+        if row is not None and row.get("kind") == "bible":
+            return row
+        bibles = self.ctx.bibles()
+        return bibles[0] if bibles else None
+
+    def _bible_accepts(self, row: dict | None, ref) -> bool:
+        """Non-mutating semantic validation against a specific Bible module."""
+        if row is None or row.get("kind") != "bible":
+            return False
+        mod = self.ctx.module(row)
+        return bool(mod is not None and mod.contains_reference(ref))
+
+    def _discard_workspace(self, ws: Workspace) -> None:
+        """Remove a workspace created by an operation that then failed."""
+        idx = self._workspace_index(ws)
+        if idx >= FIXED_TABS and len(self._workspaces) > 1:
+            self._close_tab(idx)
+
+    def _restore_bible_workspace(self, ws: Workspace, state: dict,
+                                 current) -> None:
+        """Best-effort rollback of a failed tab change.
+
+        The state carries the resource and layout; the reading reference is not
+        part of ``Workspace.state()``, so it is restored explicitly.  A
+        rollback failure must not hide the original controlled message.
+        """
+        try:
+            ws.apply_state(state)
+            self._refresh_open_targets()
+            if current is not None and ws.is_bible():
+                ws.bible.navigate(current)
+        except Exception:
+            # Rollback is best effort, but its failure must be diagnosable.
+            traceback.print_exc()
+
+    def _create_bible_workspace(self, row: dict, ref) -> Workspace | None:
+        """Create a reading tab for `row`, or roll it back if navigation fails."""
+        try:
+            ws = self._add_workspace()
+        except Exception:
+            return None
+        try:
+            ws.set_main(row)
+            self._refresh_open_targets()
+            moved = ws.bible.navigate_reference(ref)
+        except Exception:
+            moved = False
+        if not moved:
+            self._discard_workspace(ws)
+            return None
         return ws
 
     def _go_reference(self, ref_text: str) -> None:
         """Navigation from the resource tree / search: same parser as the links."""
-        self._navigate_bible(parse_any_reference(ref_text))
+        ref = parse_any_reference(ref_text)
+        if ref is None:
+            # A malformed link must produce a controlled message, not silence
+            # and certainly not a navigation to a prefix of the bad reference.
+            self.statusBar().showMessage(tr("reference.not_found"), 4000)
+            return
+        self._navigate_bible(ref)
 
     def _navigate_bible(self, ref) -> None:
-        """Move the Bible pane of the active (or first) workspace to `ref`."""
+        """Open `ref` in a Bible without mutating anything when it is invalid.
+
+        Resolution and validation happen before the first side effect: no tab
+        switch, no ``set_main`` and no new workspace for a bad reference.  When
+        no Bible workspace exists, a new one is created (the owner-approved
+        policy) and the current dictionary/commentary/atlas is left intact.
+        """
         if ref is None:
             return
-        ws = self._bible_workspace()
-        if not ws.bible.navigate_reference(ref):
-            self.statusBar().showMessage(tr("reference.not_found"), 4000)
+        ws = self._existing_bible_workspace()
+        if ws is not None:
+            row = self.ctx.catalog.by_rel_path(ws.main_rel) if ws.main_rel else None
+            if not self._bible_accepts(row, ref):
+                self.statusBar().showMessage(tr("reference.not_found"), 4000)
+                return
+            prior = ws.bible._current
+            try:
+                moved = ws.bible.navigate_reference(ref)
+            except Exception:
+                moved = False
+            if not moved:
+                if ws.bible._current != prior:
+                    try:
+                        ws.bible.navigate(prior)
+                    except Exception:
+                        pass
+                self.statusBar().showMessage(tr("reference.not_found"), 4000)
+                return
+        else:
+            default = self._default_bible_row()
+            if default is None or not self._bible_accepts(default, ref):
+                self.statusBar().showMessage(tr("reference.not_found"), 4000)
+                return
+            ws = self._create_bible_workspace(default, ref)
+            if ws is None:
+                self.statusBar().showMessage(tr("reference.not_found"), 4000)
+                return
         idx = self._workspace_index(ws)
         if idx >= 0:
             self.tabs.setCurrentIndex(idx)
@@ -612,18 +717,45 @@ class MainWindow(QMainWindow):
         if not row:
             return
         if row["kind"] == "bible":
-            ws = self._bible_workspace()
-            if ws.main_rel != row["rel_path"]:
-                ws.set_main(row)
-            self._refresh_open_targets()   # it may have become a Bible
             book, _, rest = ref.partition(":")
             chapter, _, verse = rest.partition(":")
             try:
                 target = Reference(int(book), int(chapter), int(verse) or None)
             except ValueError:
                 target = None
-            if target is None or not ws.bible.navigate_reference(target):
+            # Validate against the hit's own Bible before touching a tab.
+            if target is None or not self._bible_accepts(row, target):
                 self.statusBar().showMessage(tr("reference.not_found"), 4000)
+                return
+            ws = self._existing_bible_workspace()
+            created = ws is None
+            prior_state = None
+            prior_current = None
+            if created:
+                try:
+                    ws = self._add_workspace()
+                except Exception:
+                    self.statusBar().showMessage(tr("reference.not_found"), 4000)
+                    return
+            else:
+                prior_state = ws.state()
+                prior_current = ws.bible._current
+            try:
+                if ws.main_rel != row["rel_path"]:
+                    ws.set_main(row)
+                    self._refresh_open_targets()   # it may have become a Bible
+                moved = ws.bible.navigate_reference(target)
+            except Exception:
+                moved = False
+            if not moved:
+                if created:
+                    self._discard_workspace(ws)
+                elif prior_state is not None:
+                    self._restore_bible_workspace(
+                        ws, prior_state, prior_current
+                    )
+                self.statusBar().showMessage(tr("reference.not_found"), 4000)
+                return
             idx = self._workspace_index(ws)
             if idx >= 0:
                 self.tabs.setCurrentIndex(idx)
@@ -660,11 +792,16 @@ class MainWindow(QMainWindow):
         if states:
             for state in states:
                 try:
-                    self._add_workspace(state=state, activate=False)
+                    # Refresh the reference menus once, after every tab exists:
+                    # doing it per added workspace made restoration O(n²).
+                    self._add_workspace(
+                        state=state, activate=False, refresh_targets=False
+                    )
                 except Exception:
                     continue
         if not self._workspaces:
-            self._add_workspace(activate=False)
+            self._add_workspace(activate=False, refresh_targets=False)
+        self._refresh_open_targets()
         idx = min(FIXED_TABS + max(0, self.settings.workspace_active),
                   self.tabs.count() - 1)
         self.tabs.setCurrentIndex(idx)
@@ -681,16 +818,19 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event) -> None:  # noqa: N802
         self._closing = True
-        if self._worker and self._worker.isRunning():
-            self._worker.requestInterruption()
-            self._worker.wait(3000)
+        # Never delete a QThread while it is running.  `shutdown()` discards
+        # pending results, interrupts and waits; if the worker ignores the
+        # request, it detaches from this window and finishes on its own.
+        worker = self._worker
+        self._worker = None
+        if worker is not None:
+            if worker.shutdown(WORKER_SHUTDOWN_TIMEOUT_MS):
+                worker.deleteLater()
         # Auxiliary workers (map pictures) must not outlive the widgets that
-        # receive their results: interrupt, wait, and forget them.
+        # receive their results; the same safe stop applies to each one.
         for worker in list(self._aux_workers):
-            if worker.isRunning():
-                worker.requestInterruption()
-                worker.wait(3000)
-            worker.deleteLater()
+            if worker.shutdown(WORKER_SHUTDOWN_TIMEOUT_MS):
+                worker.deleteLater()
         self._aux_workers.clear()
         # The search view owns a background worker for its filter lists; it
         # must be stopped before the widgets are destroyed.
@@ -842,11 +982,15 @@ class MainWindow(QMainWindow):
         self._run(worker)
 
     def _on_progress_scan(self, done: int, total: int, label: str) -> None:
+        if self._closing:
+            return
         self.progress.setRange(0, max(1, total))
         self.progress.setValue(done)
         self.statusBar().showMessage(f"{tr('status.scanning')} {done}/{total} {label[:40]}")
 
     def _scan_done(self, result) -> None:
+        if self._closing:
+            return
         self._idle()
         self.sidebar.refresh()
         self._refresh_status()
@@ -861,12 +1005,15 @@ class MainWindow(QMainWindow):
                 self, tr("first_run.title"), tr("first_run.no_modules")
             )
             return
+        # Retry the deferred main resources before the fallback: a workspace
+        # restored before the scan must receive its own module, not a Bible.
+        self._reload_workspaces()
+        self._refresh_open_targets()   # a deferred Bible may have appeared
         self._ensure_workspace_resource()
         # The catalog changed: every module list in the window is stale now.
         # This is the only place where the catalog gains or loses modules (first
         # scan, Ctrl+R, another modules folder), so refreshing here covers every
         # path without timers or restarts.
-        self._reload_workspaces()
         self.search.refresh_filters()
 
     def _reload_workspaces(self) -> None:
@@ -879,6 +1026,10 @@ class MainWindow(QMainWindow):
         if self._workspaces:
             ws = self._active_workspace()
             if ws is not None and ws.main_rel and self.ctx.catalog.by_rel_path(ws.main_rel):
+                return
+            if ws is not None and ws._pending_state:
+                # The saved module is still missing; preserve the placeholder
+                # instead of silently swapping in a different resource.
                 return
         bibles = self.ctx.bibles()
         default = self.ctx.catalog.by_rel_path(self.settings.bible_module)
@@ -965,11 +1116,15 @@ class MainWindow(QMainWindow):
         self._run(worker)
 
     def _on_progress_index(self, done: int, total: int, label: str) -> None:
+        if self._closing:
+            return
         self.progress.setRange(0, max(1, total))
         self.progress.setValue(done)
         self.statusBar().showMessage(f"{tr('status.indexing')} {done}/{total} {label[:48]}")
 
     def _index_done(self, result: dict) -> None:
+        if self._closing:
+            return
         self._idle()
         self.sidebar.refresh()
         self._refresh_status()
@@ -1037,7 +1192,8 @@ class MainWindow(QMainWindow):
         self._worker = None
         if worker:
             worker.deleteLater()
-        self.sidebar.setEnabled(True)
+        if not self._closing:
+            self.sidebar.setEnabled(True)
 
     def _busy(self) -> bool:
         if self._worker and self._worker.isRunning():
@@ -1051,6 +1207,8 @@ class MainWindow(QMainWindow):
         self.progress.setValue(0)
 
     def _on_error(self, message: str) -> None:
+        if self._closing:
+            return
         self._idle()
         self._worker = None
         self.sidebar.setEnabled(True)

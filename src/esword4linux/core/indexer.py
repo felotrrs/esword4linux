@@ -23,34 +23,67 @@ from .text import to_plain
 
 
 # ── decryption worker (module level: must be picklable) ──────────────────
-def _decrypt_chunk(args: tuple[list[bytes], str]) -> list[str]:
-    from .esword.sqliteplus import decrypt_payload
+def _decrypt_chunk(args: tuple[list[bytes], str]) -> tuple[list[str], dict]:
+    """Decrypt one chunk and report the backend actually used in this process.
+
+    The import happens inside the worker so a forked process resolves the
+    policy and initialises its own native state; handles are never inherited
+    from the parent pool.  Content errors keep the historical behaviour (an
+    empty string for that record).  A backend failure is never swallowed: it
+    must reach `Indexer.index_module`, which records the module as failed.
+    """
+    from .esword.decrypt import CryptoBackendError, backend_report, decrypt_payload
 
     blobs, key = args
     out: list[str] = []
     for blob in blobs:
         try:
-            out.append(decrypt_payload(bytes(blob), key).decode("utf-8", "replace"))
+            out.append(
+                decrypt_payload(
+                    bytes(blob), key, route="index"
+                ).decode("utf-8", "replace")
+            )
+        except CryptoBackendError:
+            raise
         except Exception:
             out.append("")
-    return out
+    return out, backend_report()
 
 
-def _parallel_decrypt(blobs: list, key: str, workers: int | None = None) -> list[str]:
-    """Decrypts blobs in parallel preserving order. Sequential fallback."""
+def _parallel_decrypt(
+    blobs: list, key: str, workers: int | None = None
+) -> tuple[list[str], list[dict]]:
+    """Decrypt blobs in parallel preserving order.
+
+    Returns ``(texts, worker_reports)``.  A pool infrastructure failure retries
+    sequentially; a `CryptoBackendError` is propagated immediately so
+    ``required`` cannot hide a missing/failed native backend behind a retry.
+    """
+    from .esword.decrypt import CryptoBackendError
+
     if not blobs:
-        return []
+        return [], []
     workers = workers or max(1, min(16, (os.cpu_count() or 4) - 1))
     if workers <= 1 or len(blobs) < 2000:
-        return _decrypt_chunk((blobs, key))
+        texts, report = _decrypt_chunk((blobs, key))
+        return texts, [report]
     size = math.ceil(len(blobs) / workers)
     chunks = [blobs[i:i + size] for i in range(0, len(blobs), size)]
     try:
         with ProcessPoolExecutor(max_workers=min(workers, len(chunks))) as ex:
             results = list(ex.map(_decrypt_chunk, [(c, key) for c in chunks]))
-        return [x for chunk in results for x in chunk]
-    except Exception:
-        return _decrypt_chunk((blobs, key))
+    except CryptoBackendError:
+        raise
+    except Exception as exc:
+        # Pool creation/communication failure: one sequential run, with the
+        # pool failure recorded for diagnosis.  This is not a crypto fallback.
+        texts, report = _decrypt_chunk((blobs, key))
+        report = dict(report)
+        report["pool_failure"] = type(exc).__name__
+        return texts, [report]
+    texts = [text for chunk, _report in results for text in chunk]
+    reports = [report for _chunk, report in results]
+    return texts, reports
 
 
 def _page_dict(page, plain: str | None = None, hint: str = "", codepages=None) -> dict:
@@ -69,11 +102,15 @@ class Indexer:
     def __init__(self, catalog: Catalog, store: ContentStore):
         self.catalog = catalog
         self.store = store
+        #: Backend evidence for the last encrypted-Bible pool run.  It holds
+        #: only counters/PIDs, never text, keys or module paths.
+        self.last_decrypt_report: dict | None = None
 
     # ── one module ───────────────────────────────────────────────────────
     def index_module(self, module: dict, progress=None) -> int:
         module_id = module["id"]
         path = Path(module["path"])
+        self.last_decrypt_report = None
         self.catalog.set_status(module_id, "indexing")
         started = time.time()
         try:
@@ -104,10 +141,15 @@ class Indexer:
     def _pages_sequential(self, mod: EswordModule, progress=None) -> list[dict]:
         out: list[dict] = []
         total = 0
-        for i, page in enumerate(mod.iter_pages(), 1):
-            out.append(_page_dict(page, hint=mod.stem, codepages=mod.codepages))
-            if progress and i % 500 == 0:
-                progress(i, 0, page.title)
+        previous_route = getattr(mod, "_crypto_route", "full")
+        mod._crypto_route = "index"
+        try:
+            for i, page in enumerate(mod.iter_pages(), 1):
+                out.append(_page_dict(page, hint=mod.stem, codepages=mod.codepages))
+                if progress and i % 500 == 0:
+                    progress(i, 0, page.title)
+        finally:
+            mod._crypto_route = previous_route
         return out
 
     def _bible_pages_parallel(self, mod: EswordModule, progress=None) -> list[dict]:
@@ -119,7 +161,12 @@ class Indexer:
         from .books import book_name
 
         blobs = [r["Scripture"] for r in rows]
-        texts = _parallel_decrypt(blobs, str(mod.crypt_key))
+        texts, reports = _parallel_decrypt(blobs, str(mod.crypt_key))
+        self.last_decrypt_report = {
+            "workers": len(reports),
+            "pool": len(reports) > 1,
+            "chunks": reports,
+        }
         if progress:
             progress(1, 1, "indexing…")
         out = []

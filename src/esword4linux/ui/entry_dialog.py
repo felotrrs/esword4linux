@@ -8,6 +8,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QDialog, QDialogButtonBox, QTextBrowser, QVBoxLayout
 
 from ..core.context import AppContext
+from ..core.esword.decrypt import CryptoBackendError
 from ..core.text import to_rich
 from ..i18n import tr
 from .theme import document_css_for
@@ -37,7 +38,16 @@ class EntryDialog(QDialog):
         page = None
         mod = ctx.module(module_row)
         if mod is not None:
-            page = mod.page_by_ref(ref)
+            try:
+                page = mod.page_by_ref(ref)
+            except CryptoBackendError as exc:
+                key = (
+                    "error.backend_failed"
+                    if exc.reason == "operation_failed"
+                    else "error.backend_required"
+                )
+                browser.setHtml(f'<p class="muted">{tr(key)}</p>')
+                return
         if page is None:
             browser.setHtml(f'<p class="muted">{tr("lib.no_selection")}</p>')
             return
