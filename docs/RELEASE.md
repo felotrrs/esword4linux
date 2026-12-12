@@ -295,14 +295,29 @@ A successful Launchpad build is not a legal certification.
 The infrastructure is merged to `main`. A real `workflow_dispatch` dry-run was
 executed on 2026-12-12:
 
-- Run: `48923514340`
-- URL: <https://github.com/felotrrs/esword4linux/actions/runs/48923514340>
-- Infrastructure commit: `19544525020a2925984ca4847a5b43e7bb109402`
+- Run: `48924239843`
+- URL: <https://github.com/felotrrs/esword4linux/actions/runs/48924239843>
+- Infrastructure commit: `1caea3fc3083b80a81558a25b6f65db5b33a00d4`
 - Release commit: `4cb684f235a4cb5105781b34a20021e14aa8b4f5`
 - Result: `validate` succeeded, tag/version/Launchpad checks succeeded, source
   artifact uploaded; `sign` and `verify` were skipped because
   `publish=false` / `LAUNCHPAD_AUTO_PUBLISH=false`.
 
-The real v0.7.0 publication still requires the owner to add the environment
-secrets/fingerprint, authorize the switch, and confirm the first upload. No
-real upload was performed.
+The owner then added the environment secrets and fingerprint and authorized the
+first publication. Run
+[`48927304455`](https://github.com/felotrrs/esword4linux/actions/runs/48927304455)
+published `esword4linux 0.7.0-1` for `noble/amd64`:
+
+- Source: <https://launchpad.net/~felotrrs/+archive/ubuntu/esword4linux/+sourcepub/19035231>
+- Build: <https://launchpad.net/~felotrrs/+archive/ubuntu/esword4linux/+build/34111431>
+- Binary: <https://launchpad.net/~felotrrs/+archive/ubuntu/esword4linux/+binarypub/255917469>
+- GitHub Release: <https://github.com/felotrrs/esword4linux/releases/tag/v0.7.0>
+
+`validate`, `sign and upload` and `verify` all succeeded. A clean install and an
+upgrade from `0.6.0-1` were verified in an isolated Ubuntu 24.04 container from
+the official PPA. Earlier run `48926251900` failed at `debsign` with a bad
+passphrase and performed no upload; it is retained as evidence.
+
+The `release: published` trigger is configured for future tags, but publishing
+the `v0.7.0` release did not start a run because the tag predates the
+infrastructure. A legitimate future release must validate that trigger.
