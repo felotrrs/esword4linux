@@ -281,7 +281,10 @@ git grep -n "<previous version>" -- README.md README.es.md docs/INSTALL.md
 
 The full maintainer checklist, including tag publishing, lives in
 `docs/RELEASING.md`. Tags are only created and pushed with explicit
-authorization.
+authorization. GitHub Release → Launchpad PPA automation, credentials,
+dry-runs, the first v0.7.0 publication and recovery procedures live in
+`docs/RELEASE.md`; never upload from a local machine when the workflow is
+available.
 
 ## Documentation language
 
@@ -306,6 +309,7 @@ language.
 | You add UI strings or a language | `skills/i18n.md` |
 | You measure performance or change the pool | `skills/performance.md` |
 | You touch packaging, the private runtime or the `.deb` | `skills/packaging.md` |
+| You touch GitHub Releases, Launchpad, signing or PPA automation | `docs/RELEASE.md` |
 
 ## Git Workflow and Repository Management
 

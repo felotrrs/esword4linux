@@ -119,6 +119,22 @@ Source output: `dist/src/` (`.orig.tar.xz`, `.debian.tar.xz`, `.dsc`,
 5. Test representative modules: Bible, commentary, map/illustration with
    PNG/JPEG/WebP, and a search query.
 
+## Automated PPA release
+
+`.github/workflows/publish-ppa.yml` reuses this packaging path:
+
+- `validate` builds the source package and an offline `.deb` from the exact
+  tag commit, runs tests/QA/license audit and uploads only the source artifacts.
+- `sign` runs in the protected `launchpad-production` environment, verifies
+  the artifact manifest, signs with a temporary GNUPGHOME and uploads via
+  `dput` to `ppa:felotrrs/esword4linux`.
+- `verify` polls the Launchpad API; `dput` success alone is not publication.
+
+The full configuration, first v0.7.0 procedure, duplicate handling and recovery
+are in `docs/RELEASE.md`. Do not add credentials to the repository, environment
+files or generated artifacts. Use a dedicated CI key registered with
+Launchpad; `LAUNCHPAD_AUTO_PUBLISH` remains the independent publication switch.
+
 ## Future AppImage
 
 Do not extract the `.deb` and call it portable. Reuse `stage_runtime.py` with a

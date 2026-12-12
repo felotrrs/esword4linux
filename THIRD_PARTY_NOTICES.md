@@ -29,8 +29,11 @@ The GPL-3.0 license text is in [LICENSE](LICENSE).
 |---|---|---|
 | [PySide6 / Qt 6](https://www.qt.io/) | LGPL-3.0 / GPL-3.0 | GUI toolkit |
 | [PyYAML](https://pyyaml.org/) | MIT | Loads `core/books.yaml` |
+| [libgcrypt20](https://gnupg.org/software/libgcrypt/) | LGPL-2.1-or-later | Optional native Twofish backend; **not bundled**, loaded from the system at runtime |
 
 PySide6 and PyYAML are installed from PyPI; their own license files apply.
+libgcrypt20 is a Debian package dependency and is not redistributed by this
+project; `debian/copyright` documents the runtime dependency.
 
 ## e-Sword modules
 

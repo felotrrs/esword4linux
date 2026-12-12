@@ -1,6 +1,9 @@
 # Releasing esword4linux
 
-This is the maintainer checklist for a public release.
+This is the maintainer checklist for a public release. For the automated
+GitHub → Launchpad PPA path, credentials, dry-runs, first v0.7.0 publication
+and recovery, use [`RELEASE.md`](RELEASE.md). The manual commands below remain
+the emergency/fallback path.
 
 ## Before tagging
 
