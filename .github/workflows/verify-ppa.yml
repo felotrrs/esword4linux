@@ -1,0 +1,72 @@
+name: verify-ppa
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Tag being verified (for example v0.7.0)"
+        required: true
+        type: string
+      deb_version:
+        description: "Debian version in Launchpad (for example 0.7.0-1)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: launchpad-ppa-verify-esword4linux
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: Verify existing Launchpad publication
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout verification script
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.workflow_sha }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Validate version inputs
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          DEB_VERSION: ${{ inputs.deb_version }}
+        run: |
+          set -euo pipefail
+          python3 - "$RELEASE_TAG" "$DEB_VERSION" <<'PY'
+          import re
+          import sys
+          tag, deb = sys.argv[1], sys.argv[2]
+          match = re.fullmatch(r"v(\d+\.\d+\.\d+)", tag)
+          if not match:
+              raise SystemExit("release_tag must be a stable vX.Y.Z tag")
+          if not re.fullmatch(rf"{re.escape(match.group(1))}-[1-9]\d*", deb):
+              raise SystemExit("deb_version must be <tag version>-<revision>")
+          PY
+
+      - name: Query Launchpad
+        env:
+          DEB_VERSION: ${{ inputs.deb_version }}
+        run: |
+          set -euo pipefail
+          python3 tools/release/launchpad.py verify \
+            --version "$DEB_VERSION" --series noble \
+            --ppa ppa:felotrrs/esword4linux \
+            --timeout 600 --interval 30 --allow-pending \
+            --json-out "$RUNNER_TEMP/launchpad-verify.json"
+
+      - name: Upload verification result
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: launchpad-verification
+          path: ${{ runner.temp }}/launchpad-verify.json
+          if-no-files-found: warn
+          retention-days: 14

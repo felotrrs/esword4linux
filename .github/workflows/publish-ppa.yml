@@ -1,0 +1,454 @@
+name: publish-ppa
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Existing stable tag to validate or publish (for example v0.7.0)"
+        required: true
+        type: string
+      publish:
+        description: "Request a real upload (also requires LAUNCHPAD_AUTO_PUBLISH=true)"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+env:
+  INFRA_COMMIT_SHA: ${{ github.workflow_sha }}
+
+concurrency:
+  group: launchpad-ppa-esword4linux
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    name: Validate and build
+    if: >-
+      always() && github.repository == 'felotrrs/esword4linux' && (
+        (github.event_name == 'workflow_dispatch' &&
+         github.ref_name == github.event.repository.default_branch) ||
+        (github.event_name == 'release' &&
+         github.event.release.draft == false &&
+         github.event.release.prerelease == false)
+      )
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    outputs:
+      infra_commit: ${{ github.workflow_sha }}
+      tag: ${{ steps.meta.outputs.tag }}
+      tag_commit: ${{ steps.meta.outputs.tag_commit }}
+      version: ${{ steps.meta.outputs.version }}
+      deb_version: ${{ steps.meta.outputs.deb_version }}
+      series: ${{ steps.meta.outputs.series }}
+      ppa: ${{ steps.meta.outputs.ppa }}
+      publish: ${{ steps.meta.outputs.publish }}
+      dry_run: ${{ steps.meta.outputs.dry_run }}
+    env:
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      - name: Checkout trusted infrastructure SHA
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.workflow_sha }}
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+
+      - name: Install build and test dependencies
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential debhelper dpkg-dev fakeroot lintian \
+            python3-pip python3-venv python3-yaml \
+            libegl1 libgl1 libxkbcommon-x11-0
+
+      - name: Resolve and validate release metadata
+        id: meta
+        env:
+          RELEASE_TAG: ${{ github.event_name == 'release' && github.event.release.tag_name || inputs.release_tag }}
+          EVENT_NAME: ${{ github.event_name }}
+          RELEASE_DRAFT: ${{ github.event.release.draft || 'false' }}
+          RELEASE_PRERELEASE: ${{ github.event.release.prerelease || 'false' }}
+          PUBLISH_INPUT: ${{ inputs.publish || 'false' }}
+          AUTO_PUBLISH: ${{ vars.LAUNCHPAD_AUTO_PUBLISH || 'false' }}
+          PPA: ${{ vars.LAUNCHPAD_PPA || '' }}
+          SERIES: ${{ vars.LAUNCHPAD_SERIES || '' }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          python3 - "$RELEASE_TAG" <<'PY'
+          import sys
+          from tools.release.validate_release import parse_tag
+          parse_tag(sys.argv[1])
+          PY
+          SOURCE_ROOT="$RUNNER_TEMP/esword-release-source"
+          rm -rf "$SOURCE_ROOT"
+          git worktree add --detach "$SOURCE_ROOT" "$RELEASE_TAG"
+          python3 tools/release/validate_release.py \
+            --repo-root "$GITHUB_WORKSPACE" \
+            --source-root "$SOURCE_ROOT" \
+            --tag "$RELEASE_TAG" \
+            --event "$EVENT_NAME" \
+            --draft "$RELEASE_DRAFT" \
+            --prerelease "$RELEASE_PRERELEASE" \
+            --publish-input "$PUBLISH_INPUT" \
+            --auto-publish "$AUTO_PUBLISH" \
+            --ppa "$PPA" \
+            --series "$SERIES" \
+            --main-ref "origin/$DEFAULT_BRANCH" \
+            --output "$GITHUB_OUTPUT" \
+            --json-out "$RUNNER_TEMP/release-meta.json"
+          echo "SOURCE_ROOT=$SOURCE_ROOT" >> "$GITHUB_ENV"
+
+      - name: Install test environment
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/python" -m pip install --upgrade pip
+          cd "$SOURCE_ROOT"
+          "$RUNNER_TEMP/venv/bin/python" -m pip install -e ".[dev]"
+
+      - name: Prepare pinned wheelhouse
+        run: |
+          set -euo pipefail
+          cd "$SOURCE_ROOT"
+          "$RUNNER_TEMP/venv/bin/python" -m pip download \
+            --disable-pip-version-check --no-deps --only-binary=:all: \
+            --require-hashes --dest .build/wheelhouse \
+            -r packaging/runtime-requirements.txt
+
+      - name: Compile and run tests
+        run: |
+          set -euo pipefail
+          cd "$SOURCE_ROOT"
+          "$RUNNER_TEMP/venv/bin/python" -m compileall -q src tools tests
+          "$RUNNER_TEMP/venv/bin/python" -m pytest -q
+          ESWORD4LINUX_NATIVE_CRYPTO=required \
+            "$RUNNER_TEMP/venv/bin/python" -m pytest -q
+
+      - name: Run adversarial QA
+        run: |
+          set -euo pipefail
+          cd "$SOURCE_ROOT"
+          "$RUNNER_TEMP/venv/bin/python" qa/generate.py --output qa/modules
+          "$RUNNER_TEMP/venv/bin/python" qa/audit.py \
+            --modules qa/modules --label ci \
+            --out "$RUNNER_TEMP/qa-core.json"
+          QT_QPA_PLATFORM=offscreen \
+            "$RUNNER_TEMP/venv/bin/python" qa/ui_audit.py \
+            --modules qa/modules --out "$RUNNER_TEMP/qa-ui.json"
+
+      - name: Build wheelhouse and source package
+        env:
+          DEB_VERSION: ${{ steps.meta.outputs.deb_version }}
+        run: |
+          set -euo pipefail
+          cd "$SOURCE_ROOT"
+          python3 packaging/build_source.py --verify-build
+          python3 packaging/audit_licensing.py \
+            --deb "dist/deb/esword4linux_${DEB_VERSION}_amd64.deb"
+
+      - name: Verify source artifacts and create manifest
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          DEB_VERSION: ${{ steps.meta.outputs.deb_version }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          TAG_COMMIT: ${{ steps.meta.outputs.tag_commit }}
+          SERIES: ${{ steps.meta.outputs.series }}
+          PPA: ${{ steps.meta.outputs.ppa }}
+        run: |
+          set -euo pipefail
+          ARTIFACTS="$RUNNER_TEMP/artifacts"
+          rm -rf "$ARTIFACTS"
+          mkdir -p "$ARTIFACTS"
+          cp "$SOURCE_ROOT/dist/src"/* "$ARTIFACTS"/
+          python3 tools/release/verify_artifacts.py create \
+            --dir "$ARTIFACTS" --version "$VERSION" \
+            --deb-version "$DEB_VERSION" --tag "$TAG" \
+            --tag-commit "$TAG_COMMIT" --series "$SERIES" --ppa "$PPA"
+          (cd "$ARTIFACTS" && sha256sum -c SHA256SUMS)
+
+      - name: Check Launchpad for an existing version
+        env:
+          VERSION: ${{ steps.meta.outputs.deb_version }}
+          SERIES: ${{ steps.meta.outputs.series }}
+          PPA: ${{ steps.meta.outputs.ppa }}
+        run: |
+          set -euo pipefail
+          python3 tools/release/launchpad.py check \
+            --version "$VERSION" --series "$SERIES" --ppa "$PPA" \
+            --json-out "$RUNNER_TEMP/launchpad-check.json"
+
+      - name: Upload source bundle
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-source
+          path: ${{ runner.temp }}/artifacts
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Validation summary
+        env:
+          INFRA_COMMIT_SHA: ${{ github.workflow_sha }}
+          RELEASE_COMMIT_SHA: ${{ steps.meta.outputs.tag_commit }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          DEB_VERSION: ${{ steps.meta.outputs.deb_version }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          TAG_COMMIT: ${{ steps.meta.outputs.tag_commit }}
+          SERIES: ${{ steps.meta.outputs.series }}
+          PPA: ${{ steps.meta.outputs.ppa }}
+          PUBLISH: ${{ steps.meta.outputs.publish }}
+          DRY_RUN: ${{ steps.meta.outputs.dry_run }}
+        run: |
+          set -euo pipefail
+          {
+            echo "## PPA release validation"
+            echo "- Infrastructure commit: \`$INFRA_COMMIT_SHA\`"
+            echo "- Release commit: \`$RELEASE_COMMIT_SHA\`"
+            echo "- Tag: \`$TAG\`"
+            echo "- Commit: \`$TAG_COMMIT\`"
+            echo "- Upstream version: \`$VERSION\`"
+            echo "- Debian version: \`$DEB_VERSION\`"
+            echo "- Series: \`$SERIES\`"
+            echo "- PPA: \`$PPA\`"
+            echo "- Publication requested: \`$PUBLISH\`"
+            echo "- Dry-run: \`$DRY_RUN\`"
+            echo "- Tests: default + required crypto"
+            echo "- QA: core + UI"
+            echo "- Source package and offline binary rebuild: validated"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  sign:
+    name: Sign and upload
+    needs: validate
+    if: needs.validate.outputs.publish == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: launchpad-production
+    permissions:
+      contents: read
+    outputs:
+      upload_status: ${{ steps.duplicate.outputs.action }}
+    steps:
+      - name: Checkout trusted infrastructure SHA
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.workflow_sha }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Install signing and upload tools
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y dput devscripts gnupg ca-certificates
+
+      - name: Download source bundle
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-source
+          path: ${{ runner.temp }}/artifacts
+
+      - name: Verify downloaded artifacts
+        env:
+          VERSION: ${{ needs.validate.outputs.version }}
+          DEB_VERSION: ${{ needs.validate.outputs.deb_version }}
+          TAG: ${{ needs.validate.outputs.tag }}
+          TAG_COMMIT: ${{ needs.validate.outputs.tag_commit }}
+          SERIES: ${{ needs.validate.outputs.series }}
+          PPA: ${{ needs.validate.outputs.ppa }}
+        run: |
+          set -euo pipefail
+          python3 tools/release/verify_artifacts.py verify \
+            --dir "$RUNNER_TEMP/artifacts" --version "$VERSION" \
+            --deb-version "$DEB_VERSION" --tag "$TAG" \
+            --tag-commit "$TAG_COMMIT" --series "$SERIES" --ppa "$PPA"
+
+      - name: Check Launchpad duplicates before exposing the key
+        id: duplicate
+        env:
+          VERSION: ${{ needs.validate.outputs.deb_version }}
+          SERIES: ${{ needs.validate.outputs.series }}
+          PPA: ${{ needs.validate.outputs.ppa }}
+        run: |
+          set -euo pipefail
+          python3 tools/release/launchpad.py check \
+            --version "$VERSION" --series "$SERIES" --ppa "$PPA" \
+            --output "$GITHUB_OUTPUT" \
+            --json-out "$RUNNER_TEMP/launchpad-check.json"
+
+      - name: Reassert publication authorization
+        if: steps.duplicate.outputs.action == 'upload'
+        env:
+          PUBLISH: ${{ needs.validate.outputs.publish }}
+          AUTO_PUBLISH: ${{ vars.LAUNCHPAD_AUTO_PUBLISH || 'false' }}
+        run: |
+          set -euo pipefail
+          test "$PUBLISH" = "true" || { echo "publication not requested"; exit 1; }
+          case "$AUTO_PUBLISH" in
+            true|1) : ;;
+            *) echo "LAUNCHPAD_AUTO_PUBLISH is not enabled"; exit 1 ;;
+          esac
+
+      - name: Import temporary OpenPGP key
+        if: steps.duplicate.outputs.action == 'upload'
+        env:
+          GPG_PRIVATE_KEY: ${{ secrets.LAUNCHPAD_GPG_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          test -n "${GPG_PRIVATE_KEY:-}" || { echo "missing LAUNCHPAD_GPG_PRIVATE_KEY"; exit 1; }
+          GNUPGHOME="$(mktemp -d "$RUNNER_TEMP/gnupg.XXXXXX")"
+          chmod 700 "$GNUPGHOME"
+          export GNUPGHOME
+          printf '%s' "$GPG_PRIVATE_KEY" | gpg --batch --import
+          echo "GNUPGHOME=$GNUPGHOME" >> "$GITHUB_ENV"
+
+      - name: Check authorized signing key
+        if: steps.duplicate.outputs.action == 'upload'
+        env:
+          FINGERPRINT: ${{ vars.LAUNCHPAD_GPG_FINGERPRINT }}
+        run: |
+          set -euo pipefail
+          test -n "${FINGERPRINT:-}" || { echo "missing LAUNCHPAD_GPG_FINGERPRINT"; exit 1; }
+          python3 tools/release/gpg_tools.py check-key \
+            --fingerprint "$FINGERPRINT" --gnupghome "$GNUPGHOME"
+
+      - name: Prepare protected passphrase file
+        if: steps.duplicate.outputs.action == 'upload'
+        env:
+          GPG_PASSPHRASE: ${{ secrets.LAUNCHPAD_GPG_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          test -n "${GPG_PASSPHRASE:-}" || { echo "missing LAUNCHPAD_GPG_PASSPHRASE"; exit 1; }
+          umask 077
+          printf '%s' "$GPG_PASSPHRASE" > "$GNUPGHOME/passphrase"
+          chmod 600 "$GNUPGHOME/passphrase"
+          echo "CI_GPG_PASSPHRASE_FILE=$GNUPGHOME/passphrase" >> "$GITHUB_ENV"
+
+      - name: Sign source package
+        if: steps.duplicate.outputs.action == 'upload'
+        env:
+          FINGERPRINT: ${{ vars.LAUNCHPAD_GPG_FINGERPRINT }}
+          DEBFULLNAME: ${{ vars.DEBFULLNAME }}
+          DEBEMAIL: ${{ vars.DEBEMAIL }}
+          DEB_VERSION: ${{ needs.validate.outputs.deb_version }}
+        run: |
+          set -euo pipefail
+          test -n "${DEBFULLNAME:-}" || { echo "missing DEBFULLNAME"; exit 1; }
+          test -n "${DEBEMAIL:-}" || { echo "missing DEBEMAIL"; exit 1; }
+          cat > "$RUNNER_TEMP/gpg-sign" <<'EOF'
+          #!/bin/sh
+          exec gpg --batch --yes --pinentry-mode loopback \
+            --passphrase-file "$CI_GPG_PASSPHRASE_FILE" "$@"
+          EOF
+          chmod 700 "$RUNNER_TEMP/gpg-sign"
+          CHANGES="$RUNNER_TEMP/artifacts/esword4linux_${DEB_VERSION}_source.changes"
+          debsign --re-sign -k "$FINGERPRINT" -p "$RUNNER_TEMP/gpg-sign" "$CHANGES"
+          for file in \
+            "$RUNNER_TEMP/artifacts/esword4linux_${DEB_VERSION}.dsc" \
+            "$CHANGES" \
+            "$RUNNER_TEMP/artifacts/esword4linux_${DEB_VERSION}_source.buildinfo"
+          do
+            test -f "$file" || { echo "missing signed file: $file"; exit 1; }
+            python3 tools/release/gpg_tools.py verify-signature \
+              --path "$file" --fingerprint "$FINGERPRINT" --gnupghome "$GNUPGHOME"
+          done
+
+      - name: Upload signed source package to Launchpad
+        if: steps.duplicate.outputs.action == 'upload'
+        env:
+          PPA: ${{ needs.validate.outputs.ppa }}
+          DEB_VERSION: ${{ needs.validate.outputs.deb_version }}
+        run: |
+          set -euo pipefail
+          CHANGES="$RUNNER_TEMP/artifacts/esword4linux_${DEB_VERSION}_source.changes"
+          dput -U "$PPA" "$CHANGES"
+
+      - name: Archive signed source bundle
+        if: steps.duplicate.outputs.action == 'upload'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: signed-source
+          path: ${{ runner.temp }}/artifacts
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Signing summary
+        if: always()
+        env:
+          ACTION: ${{ steps.duplicate.outputs.action }}
+          FINGERPRINT: ${{ vars.LAUNCHPAD_GPG_FINGERPRINT }}
+        run: |
+          set -euo pipefail
+          {
+            echo "## PPA signing"
+            echo "- Launchpad action: \`${ACTION:-not-run}\`"
+            echo "- Authorized fingerprint: \`${FINGERPRINT:-not-configured}\`"
+            if [ "${ACTION:-}" = "skip" ]; then
+              echo "- Existing version detected; upload skipped."
+            elif [ "${ACTION:-}" = "upload" ]; then
+              echo "- Signed source package submitted with dput; acceptance is verified by the next job."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Clean temporary key material
+        if: always()
+        run: |
+          set +e
+          gpgconf --kill all >/dev/null 2>&1
+          if [ -n "${GNUPGHOME:-}" ]; then rm -rf "$GNUPGHOME"; fi
+          rm -f "$RUNNER_TEMP/gpg-sign"
+          find "$RUNNER_TEMP/artifacts" -maxdepth 1 -name '*.upload' -delete 2>/dev/null
+          exit 0
+
+  verify:
+    name: Verify Launchpad publication
+    needs: [validate, sign]
+    if: needs.validate.outputs.publish == 'true' && needs.sign.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout trusted infrastructure SHA
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.workflow_sha }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Wait for Launchpad
+        env:
+          VERSION: ${{ needs.validate.outputs.deb_version }}
+          SERIES: ${{ needs.validate.outputs.series }}
+          PPA: ${{ needs.validate.outputs.ppa }}
+        run: |
+          set -euo pipefail
+          python3 tools/release/launchpad.py verify \
+            --version "$VERSION" --series "$SERIES" --ppa "$PPA" \
+            --timeout 2400 --interval 30 --allow-pending \
+            --output "$GITHUB_OUTPUT" \
+            --json-out "$RUNNER_TEMP/launchpad-verify.json"
+
+      - name: Publication summary
+        if: always()
+        env:
+          VERSION: ${{ needs.validate.outputs.deb_version }}
+          PPA: ${{ needs.validate.outputs.ppa }}
+        run: |
+          set -euo pipefail
+          {
+            echo "## Launchpad publication"
+            echo "- Version: \`$VERSION\`"
+            echo "- PPA: \`$PPA\`"
+            echo "- If this job reports pending, rerun the independent verify workflow later; do not upload the same version again."
+            echo "- Build and package links are in the verify JSON artifact/log."
+          } >> "$GITHUB_STEP_SUMMARY"

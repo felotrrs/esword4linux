@@ -1,0 +1,9 @@
+# Security-sensitive release and packaging surfaces.
+# Repository branch protection / required reviews must be configured in GitHub;
+# this file documents the intended owners but does not enforce protection by itself.
+
+/.github/workflows/ @felotrrs
+/tools/release/ @felotrrs
+/packaging/ @felotrrs
+/debian/ @felotrrs
+/docs/RELEASE.md @felotrrs
