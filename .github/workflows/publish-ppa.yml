@@ -152,7 +152,11 @@ jobs:
         run: |
           set -euo pipefail
           cd "$SOURCE_ROOT"
-          python3 packaging/build_source.py --verify-build
+          python3 packaging/build_source.py
+          # GitHub-hosted runners do not permit unshare -rn, so the source
+          # package builder's netns check is not usable there. Rebuild the
+          # binary with the explicit --offline wheelhouse path instead.
+          packaging/build-deb.sh --offline
           python3 packaging/audit_licensing.py \
             --deb "dist/deb/esword4linux_${DEB_VERSION}_amd64.deb"
 
