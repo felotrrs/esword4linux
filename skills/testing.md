@@ -13,6 +13,7 @@ that has never opened an e-Sword module.
 | Search engine and index | `test_pipeline.py`, `test_search_filters.py` |
 | UI (offscreen Qt) | `test_ui_layout.py`, `test_main_window.py`, `test_commentary_selector.py`, `test_compare_ui.py` |
 | Packaging, licensing, icons | `test_licensing.py`, `test_about_license.py`, `test_icons.py` |
+| Release CI/security | `test_release_validation.py` (tags, destination, artifacts, workflow permissions) |
 
 ## Hermetic rules
 
@@ -66,7 +67,7 @@ def app():
   the enablement, the mutual exclusion and the `SearchFilters` payload.
 - **New UI areas:** the narrow-window behaviour (everything visible, wrapped in
   reading order) and the disabled state.
-- The **full suite** stays green: `make test` (583 passed, 36 skipped without
+- The **full suite** stays green: `make test` (620 passed, 36 skipped without
   a corpus at the time of writing, 2026-12-11). Of these, 56 are the
   remediation regression tests for reference navigation, module-cache
   recovery, session restore, early image rejection, semantic reference
