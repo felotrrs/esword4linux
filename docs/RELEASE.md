@@ -290,10 +290,19 @@ Exact wheel-build attestation remains a documented `PARTIAL` item (see
 `docs/licensing/third-party-sources.md`); do not describe it as fully verified.
 A successful Launchpad build is not a legal certification.
 
-## Current limitation
+## Remote validation and current state
 
-The workflow could not be executed on GitHub during this infrastructure phase
-because it is not yet merged into the default branch. Local script execution,
-source-package construction, ephemeral-key signing and artifact checks were
-performed. The remote GitHub Actions run remains to be observed after the owner
-merges the infrastructure and configures the environment.
+The infrastructure is merged to `main`. A real `workflow_dispatch` dry-run was
+executed on 2026-12-12:
+
+- Run: `48923514340`
+- URL: <https://github.com/felotrrs/esword4linux/actions/runs/48923514340>
+- Infrastructure commit: `19544525020a2925984ca4847a5b43e7bb109402`
+- Release commit: `4cb684f235a4cb5105781b34a20021e14aa8b4f5`
+- Result: `validate` succeeded, tag/version/Launchpad checks succeeded, source
+  artifact uploaded; `sign` and `verify` were skipped because
+  `publish=false` / `LAUNCHPAD_AUTO_PUBLISH=false`.
+
+The real v0.7.0 publication still requires the owner to add the environment
+secrets/fingerprint, authorize the switch, and confirm the first upload. No
+real upload was performed.
