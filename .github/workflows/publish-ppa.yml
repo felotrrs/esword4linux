@@ -68,7 +68,13 @@ jobs:
           sudo apt-get install -y \
             build-essential debhelper dpkg-dev fakeroot lintian \
             python3-pip python3-venv python3-yaml \
-            libegl1 libgl1 libxkbcommon-x11-0
+            libdbus-1-3 libegl1 libfontconfig1 libfreetype6 libgl1 \
+            libglib2.0-0t64 libwayland-client0 libwayland-cursor0 \
+            libwayland-egl1 libx11-6 libx11-xcb1 libxcb-cursor0 \
+            libxcb-glx0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 \
+            libxcb-randr0 libxcb-render-util0 libxcb-render0 libxcb-shape0 \
+            libxcb-shm0 libxcb-sync1 libxcb-util1 libxcb-xfixes0 \
+            libxcb-xkb1 libxkbcommon-x11-0 libxkbcommon0 libzstd1 zlib1g
 
       - name: Resolve and validate release metadata
         id: meta
