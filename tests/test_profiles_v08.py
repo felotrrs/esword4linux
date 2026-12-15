@@ -45,6 +45,7 @@ def _modules(tmp_path: Path) -> str:
 
 def test_runtime_source_checkout_is_dev(tmp_path, monkeypatch):
     monkeypatch.setattr(runtime.config, "_source_checkout", lambda: tmp_path / "repo")
+    monkeypatch.setattr(runtime, "find_install_marker", lambda values=None: None)
     env = detect_environment({
         "HOME": str(tmp_path / "home"),
         "XDG_CONFIG_HOME": str(tmp_path / "cfg"),
@@ -61,7 +62,7 @@ def test_runtime_install_marker_is_prod(tmp_path):
     root.mkdir()
     (root / "install.json").write_text(json.dumps({
         "format": 1, "app": "esword4linux", "environment": "prod",
-        "origin": "deb", "version": "0.8.0-1",
+        "origin": "deb", "version": "0.8.0-2",
     }))
     env = detect_environment({
         "HOME": str(tmp_path / "home"),
@@ -79,6 +80,7 @@ def test_runtime_ambiguous_is_not_writable(tmp_path, monkeypatch):
     monkeypatch.setattr(runtime.config, "_source_checkout", lambda: None)
     monkeypatch.setattr(runtime.config, "runtime_origin", lambda: "ambiguous")
     monkeypatch.setattr(runtime.sys, "prefix", runtime.sys.base_prefix)
+    monkeypatch.setattr(runtime, "find_install_marker", lambda values=None: None)
     env = detect_environment({
         "HOME": str(tmp_path / "home"),
         "XDG_CONFIG_HOME": str(tmp_path / "cfg"),

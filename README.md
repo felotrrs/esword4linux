@@ -151,7 +151,7 @@ PPA page: <https://launchpad.net/~felotrrs/+archive/ubuntu/esword4linux>
 - This is a **public third-party Launchpad PPA**, not an official Ubuntu
   repository. Ubuntu does not review or support its packages.
 - The verified target is **Ubuntu 24.04 LTS (noble) on amd64**. The latest
-  published PPA package remains `0.7.0-1`; the `0.8.0-1` candidate requires
+  published PPA package remains `0.7.0-1`; the `0.8.0-2` candidate requires
   separate authorization and is not implied by the source/tag release. Lubuntu
   24.04 was tested in a virtual machine with the 0.6.0 package: the
   installation through APT worked and several Bible, dictionary and commentary
@@ -181,7 +181,7 @@ explicitly authorized step. Build the package locally from this tag:
 
 ```bash
 packaging/build-deb.sh
-sudo apt install ./dist/deb/esword4linux_0.8.0-1_amd64.deb
+sudo apt install ./dist/deb/esword4linux_0.8.0-2_amd64.deb
 esword4linux
 ```
 

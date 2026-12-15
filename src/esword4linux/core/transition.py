@@ -51,8 +51,10 @@ class TransitionValidation:
     stale: int = 0
     skipped: int = 0
     non_indexable: int = 0
+    duplicates: int = 0
     pages: int = 0
     non_indexable_resources: list[dict] = field(default_factory=list)
+    duplicate_resources: list[dict] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
 
 
@@ -313,13 +315,16 @@ def validate_library_state(profile: Profile) -> TransitionValidation:
                                         errors=["environment mismatch"])
         rows = list(db.conn.execute(
             "SELECT id, rel_path, kind, index_status, index_error, pages, "
-            "revision_hash, index_revision_hash, index_verified FROM module"
+            "revision_hash, index_revision_hash, index_verified, duplicate_of, "
+            "library_uid FROM module"
         ))
+        by_id = {int(row["id"]): row for row in rows}
         counts = {key: 0 for key in (
             "pending", "failed", "indexing", "stale", "skipped", "ready"
         )}
         pages = 0
         non_indexable: list[dict] = []
+        duplicates: list[dict] = []
         errors: list[str] = []
         indexable = 0
         for row in rows:
@@ -330,6 +335,45 @@ def validate_library_state(profile: Profile) -> TransitionValidation:
                 "SELECT COUNT(*) FROM page WHERE module_id=?", (row["id"],)
             ).fetchone()[0])
             pages += actual_pages
+            if row["duplicate_of"] is not None:
+                rel = str(row["rel_path"] or "")
+                reason = ""
+                canonical = None
+                try:
+                    canonical_id = int(row["duplicate_of"])
+                    if canonical_id <= 0:
+                        raise ValueError
+                except (TypeError, ValueError):
+                    canonical_id = None
+                    reason = "invalid canonical reference"
+                if canonical_id is not None:
+                    canonical = by_id.get(canonical_id)
+                    if canonical is None:
+                        reason = f"canonical module {canonical_id} does not exist"
+                    elif canonical_id == int(row["id"]):
+                        reason = "duplicate points to itself"
+                    elif canonical["duplicate_of"] is not None:
+                        reason = f"canonical module {canonical_id} is also a duplicate"
+                    elif (
+                        row["library_uid"] and canonical["library_uid"]
+                        and row["library_uid"] != canonical["library_uid"]
+                    ):
+                        reason = "canonical module belongs to another library"
+                    elif (
+                        row["revision_hash"] and canonical["revision_hash"]
+                        and row["revision_hash"] != canonical["revision_hash"]
+                    ):
+                        reason = "duplicate revision does not match canonical"
+                duplicates.append({
+                    "rel_path": rel,
+                    "canonical_id": canonical_id,
+                    "canonical_rel_path": str(canonical["rel_path"] or "") if canonical else "",
+                    "valid": not reason,
+                    "reason": reason,
+                })
+                if reason:
+                    errors.append(f"{rel}: hidden duplicate has {reason}")
+                continue
             if is_legitimately_non_indexable(kind, status_value, error_value):
                 non_indexable.append({
                     "rel_path": str(row["rel_path"] or ""),
@@ -389,7 +433,9 @@ def validate_library_state(profile: Profile) -> TransitionValidation:
             valid=valid, status=status, total=total, indexable=indexable,
             ready=ready, pending=pending, failed=failed, indexing=indexing,
             stale=stale, skipped=skipped, non_indexable=len(non_indexable),
-            pages=pages, non_indexable_resources=non_indexable, errors=errors,
+            duplicates=len(duplicates), pages=pages,
+            non_indexable_resources=non_indexable,
+            duplicate_resources=duplicates, errors=errors,
         )
     finally:
         db.close()
@@ -416,6 +462,8 @@ def validate_transition(profile: Profile, registry: ProfileRegistry,
             "ready": validation.ready, "pages": validation.pages,
             "non_indexable": validation.non_indexable,
             "non_indexable_resources": validation.non_indexable_resources[:50],
+            "duplicates": validation.duplicates,
+            "duplicate_resources": validation.duplicate_resources[:50],
             "errors": [],
         }
     else:
@@ -430,6 +478,8 @@ def validate_transition(profile: Profile, registry: ProfileRegistry,
             "ready": validation.ready, "pages": validation.pages,
             "non_indexable": validation.non_indexable,
             "non_indexable_resources": validation.non_indexable_resources[:50],
+            "duplicates": validation.duplicates,
+            "duplicate_resources": validation.duplicate_resources[:50],
             "errors": list(validation.errors),
         }
     if persist:

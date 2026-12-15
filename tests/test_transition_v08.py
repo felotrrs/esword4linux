@@ -9,9 +9,11 @@ from pathlib import Path
 
 import pytest
 
+from esword4linux.core.catalog import Catalog
 from esword4linux.core.indexer import Indexer
 from esword4linux.core.legacy import detect_legacy, non_indexable_modules
 from esword4linux.core.profiles import ProfileRegistry
+from esword4linux.core.store import ContentStore
 from esword4linux.core.runtime import RuntimeEnvironment
 from esword4linux.core.transition import (
     TransitionError,
@@ -499,3 +501,146 @@ def test_arbitrary_skipped_or_incoherent_ready_blocks_validation(tmp_path):
     validation = validate_library_state(profile)
     assert validation.valid is False
     assert any("ready index lacks" in e for e in validation.errors)
+
+
+
+def _add_duplicate(cache: Path, modules: Path, *, dup_id: int = 8,
+                   duplicate_of: int = 7, rel: str = "dup.bblx",
+                   kind: str = "bible", status: str = "pending") -> None:
+    cat = sqlite3.connect(cache / "catalog.db")
+    try:
+        cat.execute(
+            "INSERT INTO module(id,path,rel_path,filename,ext,structure,kind,"
+            "title,abbreviation,language,entries,size,index_status,duplicate_of) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (dup_id, str(modules / rel), rel, rel, rel.rsplit(".", 1)[-1],
+             kind, kind, rel, rel, "es", 1, 100, status, duplicate_of),
+        )
+        cat.commit()
+    finally:
+        cat.close()
+
+
+def _duplicate_profile(tmp_path):
+    env, modules, cache = _old_data(tmp_path)
+    _add_duplicate(cache, modules)
+    legacy = detect_legacy(env)[0]
+    registry = ProfileRegistry(env).load()
+    profile = create_profile_from_plan(registry, build_plan(env, registry, legacy))
+    return env, modules, cache, legacy, registry, profile
+
+
+def test_hidden_duplicate_does_not_require_indexing_or_block_validation(tmp_path):
+    env, _modules, _cache, _legacy, registry, profile = _duplicate_profile(tmp_path)
+    # Pending canonical still fails validation even though the hidden duplicate
+    # is excluded from independent indexing.
+    validation = validate_library_state(profile)
+    assert validation.valid is False
+    assert validation.duplicates == 1
+    assert validation.indexable == 1
+    assert validation.pending == 1
+    profile.transition = {"status": "validated", "indexes_pending": False,
+                          "migration_errors": []}
+    assert cleanup_authorized(profile) is False
+
+    db = sqlite3.connect(profile.database_path)
+    try:
+        cat = Catalog(profile.database_path)
+        store = ContentStore(cat.library)
+        pending = Indexer(cat, store).pending_modules()
+        assert [row["id"] for row in pending] == [7]
+        cat.close(); store.close()
+    finally:
+        db.close()
+    result = regenerate_indexes(profile, registry)
+    assert result["indexed"] == 1
+    assert result["pages"] == 1
+    assert result["failed"] == 0
+
+    validated = registry.open(profile.uuid)
+    state = validate_library_state(validated)
+    assert state.valid is True
+    assert state.indexable == 1
+    assert state.ready == 1
+    assert state.duplicates == 1
+    assert state.errors == []
+    assert state.duplicate_resources[0]["valid"] is True
+    assert validated.transition["status"] == "validated"
+    assert validated.transition["validation"]["duplicates"] == 1
+    assert cleanup_authorized(validated) is True
+
+    conn = sqlite3.connect(validated.database_path)
+    try:
+        dup = conn.execute(
+            "SELECT index_status,pages,index_verified,duplicate_of FROM module WHERE id=8"
+        ).fetchone()
+        canonical = conn.execute(
+            "SELECT index_status,pages,index_verified FROM module WHERE id=7"
+        ).fetchone()
+        dup_pages = conn.execute(
+            "SELECT COUNT(*) FROM page WHERE module_id=8"
+        ).fetchone()[0]
+    finally:
+        conn.close()
+    assert dup == ("pending", 0, 0, 7)
+    assert canonical[0] == "ready" and canonical[1] == 1 and canonical[2] == 1
+    assert dup_pages == 0
+
+
+def test_hidden_duplicate_canonical_failure_is_not_validated(tmp_path):
+    env, modules, cache, legacy, registry, profile = _duplicate_profile(tmp_path)
+    regenerate_indexes(profile, registry)
+    validated = registry.open(profile.uuid)
+    assert validate_library_state(validated).valid is True
+    conn = sqlite3.connect(validated.database_path)
+    try:
+        conn.execute(
+            "UPDATE module SET index_status='failed', index_error='boom' WHERE id=7"
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    state = validate_library_state(validated)
+    assert state.valid is False
+    assert state.failed == 1
+    assert any("failed" in e for e in state.errors)
+    assert cleanup_authorized(validated) is False
+
+
+@pytest.mark.parametrize("case", ["missing", "self", "circular", "revision"])
+def test_invalid_duplicate_canonical_reference_blocks_validation(tmp_path, case):
+    env, modules, cache, legacy, registry, profile = _duplicate_profile(tmp_path)
+    regenerate_indexes(profile, registry)
+    validated = registry.open(profile.uuid)
+    assert validate_library_state(validated).valid is True
+    conn = sqlite3.connect(validated.database_path)
+    try:
+        if case == "missing":
+            conn.execute("UPDATE module SET duplicate_of=999 WHERE id=8")
+        elif case == "self":
+            conn.execute("UPDATE module SET duplicate_of=8 WHERE id=8")
+        elif case == "circular":
+            conn.execute("UPDATE module SET duplicate_of=NULL WHERE id=7")
+            conn.execute("UPDATE module SET duplicate_of=9 WHERE id=8")
+            conn.execute(
+                "INSERT INTO module(id,uid,library_uid,path,rel_path,filename,ext,"
+                "structure,kind,title,abbreviation,index_status,duplicate_of) "
+                "VALUES(9,'u9',(SELECT library_uid FROM module WHERE id=7),"
+                "'/tmp/dup2.bblx','dup2.bblx','dup2.bblx','bblx','bible','bible',"
+                "'dup2','dup2','pending',8)"
+            )
+            conn.execute("UPDATE module SET duplicate_of=9 WHERE id=8")
+            conn.execute(
+                "UPDATE module SET duplicate_of=8 WHERE id=7"
+            )
+            # Make id 8 point to 9 and id 9 point to 8 (circular pair).
+            conn.execute("UPDATE module SET duplicate_of=9 WHERE id=8")
+        elif case == "revision":
+            conn.execute("UPDATE module SET revision_hash='other-revision' WHERE id=8")
+        conn.commit()
+    finally:
+        conn.close()
+    state = validate_library_state(validated)
+    assert state.valid is False
+    assert state.errors
+    assert cleanup_authorized(validated) is False

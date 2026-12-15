@@ -1,3 +1,13 @@
+esword4linux (0.8.0-2) noble; urgency=medium
+
+  * Fixed transition validation for hidden exact duplicates: valid
+    duplicate rows no longer require independent indexing, are counted
+    separately, and their canonical module is still validated; missing,
+    circular or inconsistent canonical references block validation and
+    storage cleanup. Application version remains 0.8.0.
+
+ -- Felipe <felotrrs@gmail.com>  Tue, 15 Dec 2026 12:00:00 -0600
+
 esword4linux (0.8.0-1) noble; urgency=medium
 
   * Storage: one library.db per profile, with catalog, pages and FTS in the

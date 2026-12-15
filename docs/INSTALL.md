@@ -38,7 +38,7 @@ https://ppa.launchpadcontent.net/felotrrs/esword4linux/ubuntu noble main
 ### Verified target
 
 - **Ubuntu 24.04 LTS (noble), amd64**. The latest published PPA package remains
-  `0.7.0-1`; the `0.8.0-1` candidate requires separate authorization.
+  `0.7.0-1`; the `0.8.0-2` candidate requires separate authorization.
 - **Lubuntu 24.04** was tested in a virtual machine with the 0.6.0 package: the
   APT installation worked and multiple Bible, dictionary and commentary modules
   loaded.
@@ -119,7 +119,7 @@ dist/deb/esword4linux_<version>_amd64.deb
 ```
 
 `<version>` is the Debian revision from `debian/changelog`. The latest package
-published in the PPA is `esword4linux_0.7.0-1_amd64.deb`; the `0.8.0-1`
+published in the PPA is `esword4linux_0.7.0-1_amd64.deb`; the `0.8.0-2`
 binary is a local candidate until publication is authorized separately.
 
 Useful variants:
@@ -143,7 +143,7 @@ make deb-src-verify    # also rebuilds the .deb offline
 ```
 
 Artifacts are written to `dist/src/` (`<version>` comes from
-`debian/changelog`, e.g. `0.8.0-1`):
+`debian/changelog`, e.g. `0.8.0-2`):
 
 ```text
 esword4linux_<upstream>.orig.tar.xz
@@ -208,7 +208,7 @@ curl -L -O https://ppa.launchpadcontent.net/felotrrs/esword4linux/ubuntu/pool/ma
 sudo apt install ./esword4linux_0.7.0-1_amd64.deb
 ```
 
-The `0.8.0-1` candidate built locally is not published; uploading it to the PPA requires separate authorization.
+The `0.8.0-2` candidate built locally is not published; uploading it to the PPA requires separate authorization.
 
 Then launch **esword4linux** from the desktop menu or run:
 
