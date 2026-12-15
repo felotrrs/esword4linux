@@ -2,17 +2,47 @@
 
 from __future__ import annotations
 
+import os
+import shutil
 import sqlite3
+import tempfile
+from pathlib import Path
 
 import pytest
 
-from esword4linux.config import Settings
-from esword4linux.core.catalog import Catalog
+# A TEST session is created before any Settings object. The application
+# validates the session marker and confines every TEST write to this root.
+from esword4linux.config import (  # noqa: E402
+    TEST_ROOT_ENV,
+    TEST_SESSION_ENV,
+    Settings,
+    cleanup_test_session,
+    create_test_session,
+)
+
+_SESSION_CONTEXT = create_test_session(prefix="esword4linux-tests-")
+
+from esword4linux.core.catalog import Catalog  # noqa: E402
+from esword4linux.core.store import ContentStore  # noqa: E402
 
 try:
     from support import CORPUS, corpus_available
 except ImportError:  # pragma: no cover - package-style collection
     from tests.support import CORPUS, corpus_available
+
+
+_ENV_KEYS = (
+    "ESWORD4LINUX_PROFILE",
+    "XDG_CONFIG_HOME",
+    "XDG_CACHE_HOME",
+    TEST_ROOT_ENV,
+    TEST_SESSION_ENV,
+)
+
+
+def pytest_sessionfinish(session, exitstatus):  # noqa: ARG001
+    """Remove the session-level TEST root only after pytest is done."""
+    cleanup_test_session(_SESSION_CONTEXT)
 
 
 @pytest.fixture(autouse=True)
@@ -31,20 +61,42 @@ def isolated_crypto_policy():
 
 
 @pytest.fixture(autouse=True)
-def isolated_user_config(tmp_path_factory, monkeypatch):
-    """Never let a test touch the user's real ``settings.json``.
+def isolated_user_config(tmp_path):
+    """Give every test its own exclusive TEST session.
 
-    ``Settings.save()`` writes to the module-level ``SETTINGS_FILE``
-    (``~/.config/esword4linux/settings.json``). A test that builds a
-    ``MainWindow`` and toggles the sidebar would overwrite the user's
-    configuration — including ``cache_dir``, which would then point at a
-    temporary path that pytest deletes.
+    The session root is created by the application contract, not by a bare
+    ``mkdtemp``: it carries the session token and the TEST profile marker that
+    ``_test_roots`` requires. The previous session environment is restored
+    after the test so subprocesses and later tests cannot inherit it.
     """
     import esword4linux.config as config
 
-    directory = tmp_path_factory.mktemp("userconfig")
-    monkeypatch.setattr(config, "CONFIG_DIR", directory)
-    monkeypatch.setattr(config, "SETTINGS_FILE", directory / "settings.json")
+    saved = {key: os.environ.get(key) for key in _ENV_KEYS}
+    session = config.create_test_session(
+        root=tmp_path,
+        adopt_existing=True,
+        config_name="xdg-config",
+        cache_name="xdg-cache",
+    )
+    try:
+        yield
+    finally:
+        config.cleanup_test_session(session)
+        for key, value in saved.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+        config.reset_context_for_tests()
+        config._CURRENT_CONTEXT = _SESSION_CONTEXT
+
+
+@pytest.fixture
+def independent_root(tmp_path):
+    """A temporary directory outside the current TEST session root."""
+    path = Path(tempfile.mkdtemp(prefix="esw-independent-", dir=tmp_path.parent))
+    yield path
+    shutil.rmtree(path, ignore_errors=True)
 
 
 @pytest.fixture
@@ -59,6 +111,7 @@ def populated_settings(tmp_path):
     settings = Settings(resources_dir="", cache_dir=str(tmp_path / "cache"))
     catalog = Catalog(settings.catalog_db)
     catalog.close()
+    ContentStore(settings.content_db).close()
     rows = [
         ("bible/test.bblx", "bible/test.bblx", "test.bblx", "bblx",
          "bible", "bible", "Test Bible", "TB", "es", 0, 10, 100, 1.0, "pending"),

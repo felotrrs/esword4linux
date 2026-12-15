@@ -96,10 +96,13 @@ Pure-Python Twofish: **~284 records/s per core**.
 | Large library | tens of minutes | minutes, scaled by CPU count |
 
 That is why `src/esword4linux/core/indexer.py` uses a `ProcessPoolExecutor` for
-encrypted Bibles (`_parallel_decrypt`) and falls back to sequential processing
-if the pool fails. The pool is only used for large batches (see
-`skills/performance.md`). With a working native backend the block cost drops
-by orders of magnitude on every migrated route, including the bounded atlas
+encrypted Bibles (`_parallel_decrypt`), starting workers from a clean
+interpreter (`spawn`, `forkserver` fallback; never `fork`) and falling back to
+sequential processing only on pool infrastructure failures. The failure is
+recorded in the report; worker crypto and programming errors propagate. The
+pool is only used for large batches (see `skills/performance.md`). With a
+working native backend the block cost drops by orders of magnitude on every
+migrated route, including the bounded atlas
 prefix and `.mapx` legends (PR5-B). The format-specific bounds and text
 interpretation remain unchanged.
 

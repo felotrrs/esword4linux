@@ -14,6 +14,14 @@ set -eu
 APP_ROOT="${ESWORD4LINUX_ROOT:-/opt/esword4linux}"
 PYTHON="${ESWORD4LINUX_PYTHON:-/usr/bin/python3}"
 
+# Make the private runtime root explicit so origin detection recognises the
+# installed package even though it is not inside the system Python prefix.
+export ESWORD4LINUX_ROOT="$APP_ROOT"
+
+# Installed launcher: PROD unless a test harness explicitly selects another
+# profile before launching. The source launcher selects DEV.
+export ESWORD4LINUX_PROFILE="${ESWORD4LINUX_PROFILE:-prod}"
+
 APP_DIR="${APP_ROOT}/app/esword4linux"
 PY_DIR="${APP_ROOT}/python"
 QT_DIR="${PY_DIR}/PySide6/Qt"

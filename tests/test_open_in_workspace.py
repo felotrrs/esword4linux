@@ -24,6 +24,7 @@ from PySide6.QtWidgets import QApplication
 from esword4linux.config import Settings
 from esword4linux.core.books import Reference
 from esword4linux.core.context import AppContext
+from esword4linux.core.store import ContentStore
 from esword4linux.i18n import tr
 from esword4linux.ui.main_window import MainWindow
 from esword4linux.ui.rich_browser import RichBrowser
@@ -72,6 +73,7 @@ def _window(tmp_path):
     catalog.scan(tmp_path)
     settings.bible_module = "bible_test.bblx"
     catalog.close()
+    ContentStore(settings.content_db).close()
     return MainWindow(AppContext(settings))
 
 

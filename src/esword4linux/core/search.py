@@ -86,7 +86,10 @@ class SearchEngine:
         mods = self.catalog.modules()
         return [
             m["id"] for m in mods
-            if m["index_status"] == "ready" and (not kinds or m["kind"] in kinds)
+            if m["index_status"] == "ready"
+            and m.get("availability", "available") == "available"
+            and m.get("identity_state") not in ("ambiguous",)
+            and (not kinds or m["kind"] in kinds)
         ]
 
     # ── main API ─────────────────────────────────────────────────────────

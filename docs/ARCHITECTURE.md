@@ -30,9 +30,10 @@ src/esword4linux/ui/          PySide6. Presentation and coordination only.
   entry_dialog · preferences_dialog · first_run
 ──────────────────────────────────────────────────────────────
 src/esword4linux/core/        Pure logic, no Qt. Testable headless.
-  catalog · indexer · store · search · books · text · context
+  library · profiles · runtime · storage · legacy · transition · cleanup ·
+  updates · catalog · indexer · store · search · books · text · context
 ──────────────────────────────────────────────────────────────
-src/esword4linux/core/esword/ Format access. Only SQLite boundary.
+src/esword4linux/core/esword/ Format access; SQLite module boundary.
   module · decrypt · native_crypto · crypto_policy · sqliteplus · twofish ·
   rtf · font_codepages
 ──────────────────────────────────────────────────────────────
@@ -46,58 +47,47 @@ server.
 ## Startup flow
 
 ```
-Settings.load()                     # ~/.config/esword4linux/settings.json
+RuntimeEnvironment.detect()          # PROD / DEV / TEST / ambiguous
    │
-   ├─ no modules folder yet
-   │    └─ FirstRunDialog            # before the main window is created
-   │         ├─ Cancel → exit
-   │         └─ folder chosen → save settings
+   ├─ ProfileRegistry.load()          # ~/.esword4linux or <repo>/.esword4linux
+   │    ├─ active profile → open
+   │    ├─ old 0.5–0.7 data → TransitionWizard
+   │    └─ no profile → ProfileSetupDialog
    │
-   ├─ AppContext
-   │    ├─ Catalog(~/.cache/esword4linux/catalog.db)   # metadata, index state
-   │    ├─ ContentStore(~/.cache/esword4linux/content.db)  # page + page_fts
-   │    └─ SearchEngine
+   ├─ Profile.config.json            # preferences + modules folder
+   ├─ library.db                     # catalog + pages + FTS5
    │
    ├─ MainWindow
-   │    ├─ Sidebar.refresh()         # tree from catalog.db
-   │    ├─ first workspace resource  # first available Bible, else first module
+   │    ├─ Sidebar.refresh()
+   │    ├─ first workspace resource
    │    └─ QTimer 200 ms → _bootstrap()
    │           └─ catalog empty or metadata stale → Worker: Catalog.scan()
-   │                  └─ _scan_done()   # sidebar + every workspace re-read the catalog
    │
    └─ app.exec()
 ```
 
-On first run, before the main window opens, a dialog asks for the user's modules
-folder. Cancelling the dialog exits the application. The window is shown
-**before** any scan runs and reading works from the first instant.
+On first run the profile setup dialog asks for the modules folder, a profile
+name (proposed from the Linux user) and where `library.db` should live. Cancelling
+exits with status 0. The window is shown before any scan and reading works from
+the first instant.
 
-Because of that order, every selector that lists modules (translation,
-commentary, Strong lexicon, reference Bible, search filters) is built against
-the empty catalog of the first launch. `_scan_done()` is the single place that
-reacts to a catalog change: it refreshes the sidebar and calls
-`Workspace.reload_modules()` for every workspace, which re-reads those lists.
-This covers the first launch, `Ctrl+R` and a new modules folder without timers
-or restarts.
+The profile registry is authoritative for the profile UUID, name, config path
+and database path. `config.json` owns the modules folder and preferences;
+`library.db` stores its own profile UUID and environment in `meta`. An
+ambiguous runtime never writes to a PROD profile.
 
-The first scan reads **metadata only**: structure, title, abbreviation,
-language, encryption flag and entry count. It never builds the FTS5 index and
-never decrypts module content. Indexing and decryption happen only when the user
-chooses an action from the **Index** menu, or when a tool such as
-`tools/bootstrap.py` is run explicitly. There is no preindex list and no default
-Bible: the catalog produced from the user's folder is the only inventory.
-
-## Two independent paths
+## Reading and searching
 
 | | Reading | Search |
 |---|---|---|
-| Source | SQLite module | `content.db` (FTS5) |
+| Source | SQLite module | `library.db` FTS5 |
 | Cost | 1 `SELECT` (+ decryption of 1 record) | index query |
 | Depends on the index | **no** | **yes** |
-| Blocks the UI | no (< 30 ms) | no (< 100 ms) |
+| Blocks the UI | no | no |
 
-This separation is the central decision: it allows indexing on demand without
-degrading the reading experience.
+Reading is direct and independent from the index. Indexing is explicit; a
+profile can be used immediately after the metadata scan, before any page is
+indexed. The search view explains when a module still needs indexing.
 
 ## Tab model
 
@@ -116,42 +106,45 @@ main resource of the active tab. Creating a new group is explicit (`＋` /
 
 ## Scanning
 
-`Catalog.scan()` walks the folder recursively, filtering by extension, and for
-each file:
+`Catalog.scan()` walks the folder recursively, filtering by extension and
+skipping hidden/reserved directories (including `.esword4linux`). For each
+file:
 
-1. `stat()` → if `size` and `mtime` are unchanged, skip it (incremental).
+1. `stat()` and the quick signature; if size, `mtime_ns`, `ctime_ns` and
+   availability are unchanged, skip it.
 2. `_probe()` opens the module, detects its structure, reads `Details` and
    counts entries.
-3. `_upsert()` stores metadata and a `fingerprint` (sha1 of size + first
-   64 KiB).
-4. `_mark_duplicates()` marks identical copies by fingerprint; the UI hides
-   them unless requested.
+3. Record metadata, the stable UID, the selective full SHA-256 revision and
+   the path alias.
+4. A complete scan marks unseen modules `missing` without deleting identity,
+   pages or FTS. An empty, partial or disconnected scan never purges.
 
-The first scan covers the entire folder. Later scans are incremental and only
-re-probe files whose size, timestamp or classification changed.
+The first scan covers the entire folder. Later scans are incremental. Exact
+duplicates keep independent IDs/UIDs and are related by `duplicate_of`.
 
 ## Indexing
 
 ```
 Index menu action (or an explicit CLI tool)
    │
-index_module(row)
-   ├─ kind == "bible" and encrypted → _bible_pages_parallel()
-   │      SELECT all rows → ProcessPoolExecutor → decryption
-   └─ everything else → _pages_sequential()
+   ├─ extract pages outside the write transaction
+   │      encrypted Bible → process pool
+   │      everything else → sequential
    │
-   ├─ store.delete_module(id)        # idempotent
-   ├─ store.add_pages(...)           # triggers → page_fts
-   └─ catalog.set_status("ready")
+   ├─ hash the original before/after extraction
+   │
+   └─ one SQLite transaction:
+          DELETE old pages
+          INSERT new pages + FTS triggers
+          UPDATE module pages/revision/status
+          COMMIT
 ```
 
-The worker runs in a `QThread` with SQLite connections **created inside that
-thread**. The main thread keeps reading from the module without touching those
-connections.
-
-Decryption is opt-in as well: **Index → Decrypt encrypted modules** (or
-`make encrypted`) decrypts and indexes SQLitePlus modules once, so later reads
-and searches do not have to wait for decryption.
+The previous pages remain until COMMIT. A failure, interruption, disk-full or
+module change rolls back the transaction and leaves the previous index intact.
+Catalog state, pages, FTS and the indexed revision are therefore always
+consistent. The writer lock serialises indexing; WAL lets readers search the
+previous committed snapshot while a new one is being written.
 
 ## Search
 
@@ -185,33 +178,74 @@ hovering one resolves the passage from its own module and shows it in the
 
 ## Configuration and preferences
 
-`Settings` is the single source of configuration. **Edit → Preferences**
-(`Ctrl+,`) edits two blocks:
+`config.json` is the single source of personal configuration. **Edit →
+Preferences** edits appearance, language and typography; a **Profiles** tab
+shows the active profile, its `library.db`, a safe move action and **Manage
+storage**.
 
-- **Appearance**: light/dark theme and three independent typographic roles
-  (interface, Scripture and running text). `src/esword4linux/ui/theme.py`
-  projects them into
-  `ui_stylesheet(settings)` (QSS) and `document_css_for(settings)` (viewers).
-- **Language**: the interface locale (`es`/`en`). On save, `MainWindow`
-  rebuilds the menus and calls `retranslate()` on every view; tabs are not
-  recreated and state is preserved.
+The dialog preview uses the same theme functions as the window. The modules
+folder can be changed later from **File → Change modules folder**; the profile
+configuration remains in its fixed registry.
 
-The dialog preview uses the same theme functions as the window, so there is no
-second palette to maintain. The **View** menu does not duplicate theme or
-language settings: it only contains view options. The modules folder can be
-changed later from **File → Change modules folder**.
+## Environments and profiles
+
+The environment is detected before any persistent path is used:
+
+| Environment | Detection | Registry |
+|---|---|---|
+| PROD | installation marker (`install.json`) from the Debian/portable launcher | `~/.esword4linux/profiles.json` |
+| DEV | source checkout, `run.sh`, editable/venv import | `<repo>/.esword4linux/profiles.json` |
+| TEST | exclusive temporary session with token | session-local, never persisted |
+| ambiguous | no verified provenance | read-only diagnostic; no persistent writes |
+
+`profiles.json` stores the profile UUID, display name, config path and database
+path. `config.json` stores the UUID check, modules folder and preferences.
+`library.db` stores its own UUID/environment binding in `meta`. These are
+cross-checks across separately copyable files, not duplicate editable state.
+
+Default `library.db` is inside the profile directory. The user may choose a
+shared storage directory next to the modules or any other local folder; the
+config and update history always stay in the fixed registry. Moving the
+database uses SQLite's backup API, verifies identity/integrity and keeps the
+source until the user confirms.
+
+### TEST session contract
+
+A TEST run is not "any directory under `/tmp`". `create_test_session()` creates
+a private root, writes `.esword4linux-test-session` with a random token, writes
+`.esword4linux-profile` = `test` in the session's XDG config/cache roots, and
+exports `ESWORD4LINUX_TEST_ROOT` plus `ESWORD4LINUX_TEST_SESSION`. Every TEST
+process validates the token and marker before using a path. A subprocess that
+inherits the environment belongs to the same session deliberately; an unrelated
+process that reuses the XDG directories without the token is rejected.
+
+`cleanup_test_session()` removes a root only after verifying its marker; a
+changed marker means the directory is foreign and is left untouched. Pytest
+adopts its private `tmp_path` only after checking it is empty and not
+group/world-writable. QA creates the same markers in its temporary workdir.
+
+### Writer lock and concurrency
+
+Scanning, indexing and moving a database take a per-profile writer lock. SQLite
+WAL still allows other connections to read/search the previous snapshot. The
+lock is cooperative, not an OS sandbox against a same-UID process that ignores
+it. Two instances of the same profile can read; the second writer receives a
+clear message instead of corrupting the database.
 
 ## Persistence
 
 | What | Where | Regenerable |
 |---|---|---|
-| Preferences, geometry, tabs | `~/.config/esword4linux/settings.json` | yes |
-| Catalog | `~/.cache/esword4linux/catalog.db` | yes (rescan) |
-| FTS5 index | `~/.cache/esword4linux/content.db` | yes (reindex) |
+| Profile registry | `~/.esword4linux/profiles.json` (PROD) or `<repo>/.esword4linux/profiles.json` (DEV) | no; small, backed up as `.bak` |
+| Preferences, modules, geometry, workspaces | `<registry>/profiles/<profile>/config.json` | no; atomic write and `.bak` |
+| Catalog + identity + pages + FTS5 | `library.db` (profile folder by default, or selected storage) | yes; scan/index |
+| Update history | `<registry>/profiles/<profile>/updates.json` | small, bounded, local only |
 | e-Sword modules | user-selected modules folder | **no — immutable** |
 
-Both directories follow the XDG base-directory conventions and can be relocated
-with `XDG_CONFIG_HOME` and `XDG_CACHE_HOME`.
+Old XDG `settings.json`, `catalog.db` and `content.db` are read-only transition
+inputs. They are never modified and are only offered for cleanup after the
+transition is validated. `library.db` carries `application_id` and
+`user_version`; there is no separate `library.db.meta` sidecar.
 
 ## Decisions (ADR summary)
 
@@ -221,7 +255,9 @@ with `XDG_CONFIG_HOME` and `XDG_CACHE_HOME`.
 | 2 | Vendor `core/esword` | Keeps the app self-contained without tying its layout to an upstream repository; `make drift` reports divergence when an optional upstream is configured. |
 | 3 | Index on demand | Indexing an entire library at once provides no immediate value, and reading does not require it. |
 | 4 | FTS5 instead of an external engine | It ships with Python's `sqlite3` module; zero services. |
-| 5 | Cache in the XDG cache directory | Heavy regenerable data belongs in `~/.cache`, and no file in the modules folder is touched. |
+| 5 | One `library.db` per profile | Catalog, pages and FTS share SQLite transactions; the profile folder or selected storage owns the database, and no module is touched. |
 | 6 | Process pool only for encrypted Bibles | Pure-Python Twofish is CPU-bound; parallelising the largest encrypted workloads pays off, while the rest does not justify it. |
 | 7 | i18n via JSON, not `.ts`/`lrelease` | No build step; contributors and agents can edit JSON without friction. |
 | 8 | No bundled modules; first-run folder dialog | The repository must not redistribute copyrighted content, and the user owns the library. See `docs/adr/0003-no-bundled-modules.md`. |
+| 9 | Stable logical UID + content revision + aliases | A path is a location, not an identity; exact copies stay independent. Existing integer IDs and FTS pages are preserved. |
+| 10 | One SQLite database per profile | Removes pair coordination, generations and distributed recovery; an indexing transaction covers catalog, pages and FTS. |

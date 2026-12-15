@@ -53,6 +53,22 @@ Open, known and non-blocking work. Roughly ordered by impact.
   xdg-desktop-portal integration that the Debian package intentionally leaves
   to the distribution.
 
+## Open v0.8.0 validation work
+
+- The transition was exercised with synthetic 0.5–0.7 fixtures and the
+  available historical `.deb` packages (0.5.0-1, 0.5.2-1, 0.5.2-2). A real
+  PROD library transition, install on PROD and PPA publication still require
+  explicit owner authorization.
+- The 0.6.0 source package is available but no 0.6.0/0.7.0 binary package was
+  found in the local historical package set; those formats are covered by the
+  shared XDG schema fixtures.
+- Profile switching/creation beyond the first-run setup is intentionally
+  minimal. A future Preferences action can create/switch additional profiles.
+- Cleanup uses `gio trash` when available and otherwise permanent deletion
+  after explicit confirmation. A full desktop-trash UX review remains.
+- The first-run/transition UI is functional offscreen and screenshot-tested;
+  a real X11/Wayland session review remains part of release validation.
+
 ## Resolved in 0.4.4
 
 - Pop-ups with their last line cut off or half-hidden by `QTextBrowser` padding;
@@ -176,12 +192,21 @@ Open, known and non-blocking work. Roughly ordered by impact.
 | 24 | **Window minimum** | With the sidebar shown the window minimum is ≈890 px (the commentary pane), above the ~800 px guideline; the toolbars no longer drive it. | Low |
 | 25 | **Strong numbers in the citation pane** | `CitationPane` renders each verse with `to_plain`, so Strong numbers appear as inline text (`G1063`) instead of superscript links and cannot be clicked. Commentary and lexicon citations now navigate, but this pane still needs `to_rich` plus a Strong handler. | Low |
 
+## Historical storage work
+
+The Phase 5B pair/state/generation prototype was never released and is now
+archived in the pre-5R-B backup. v0.8.0 uses one `library.db` per profile; do
+not reintroduce `catalog.db`/`content.db`, `pair_id`, generations or
+`cache-state.json`. The old XDG settings/cache are read-only transition inputs.
+
+The current open validation items are listed at the top of this file.
+
 ## Engineering
 
 | # | Topic | Detail | Impact |
 |---|---|---|---|
 | 16 | **Twofish in C** | ✅ Implemented as the default libgcrypt backend behind `ESWORD4LINUX_NATIVE_CRYPTO=auto` (PR5-A/PR5-B, v0.7.0). All production crypto routes use the dispatcher, including the bounded atlas prefix and `.mapx` legends; format bounds/interpretation remain local. `off` is the technical rollback and `required` the strict diagnostic mode. Real-library performance remains scenario-dependent and is not a universal guarantee. | Low |
-| 17 | **Schema migrations** | `content.db` has no versioning; a schema change requires deleting it. | Low |
+| 17 | **Schema migrations** | ✅ Schema v2 is versioned with `PRAGMA user_version` and in-database `meta`; migrations are additive, backed up, resumable and verified. Historical-copy migration remains 5C. | Low |
 | 18 | **Packaging** | There is no AppImage or Flatpak; the app runs from the checkout with `run.sh`. | Low |
 | 19 | **UI tests** | The widget tests (`test_ui_layout`, `test_theme`, `test_tooltip`, `test_search_filters`) use `QApplication` in `offscreen` mode without `pytest-qt`; the conventions are in `skills/testing.md`. More end-to-end window flows need coverage. | Low |
 | 20 | **Core drift** | `make drift` exists but does not run in a hook; it depends on someone running it. | Low |

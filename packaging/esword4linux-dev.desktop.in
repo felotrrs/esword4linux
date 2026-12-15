@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Name=esword4linux DEV
+GenericName=e-Sword module reader (development)
+GenericName[es]=Lector de módulos e-Sword (desarrollo)
+Comment=Development checkout, isolated DEV profile
+Comment[es]=Checkout de desarrollo, perfil DEV aislado
+Exec=@ROOT@/run.sh
+TryExec=@ROOT@/run.sh
+Icon=esword4linux
+Terminal=false
+Categories=Education;Literature;X-ESword4Linux-Development;
+Keywords=bible;biblia;esword;development;desarrollo;
+StartupNotify=true
+StartupWMClass=esword4linux-dev

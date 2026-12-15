@@ -21,6 +21,7 @@ sys.path.insert(0, str(ROOT / "src"))
 from esword4linux.config import Settings  # noqa: E402
 from esword4linux.core.catalog import Catalog  # noqa: E402
 from esword4linux.core.indexer import Indexer  # noqa: E402
+from esword4linux.core.library import LibraryDB  # noqa: E402
 from esword4linux.core.store import ContentStore  # noqa: E402
 
 
@@ -38,8 +39,9 @@ def main() -> int:
     args = ap.parse_args()
 
     settings = Settings.load()
-    catalog = Catalog(settings.catalog_db)
-    store = ContentStore(settings.content_db)
+    library = LibraryDB(settings.library_db, create=False)
+    catalog = Catalog(library)
+    store = ContentStore(library)
 
     encrypted = [m for m in catalog.modules()
                  if m["encrypted"] and m["kind"] != "unknown"]

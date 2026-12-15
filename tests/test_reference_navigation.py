@@ -28,6 +28,7 @@ from esword4linux.config import Settings
 from esword4linux.core.books import Reference, parse_reference
 from esword4linux.core.catalog import Catalog
 from esword4linux.core.context import AppContext
+from esword4linux.core.store import ContentStore
 from esword4linux.core.reflinks import reference_for_url
 from esword4linux.i18n import tr
 
@@ -190,6 +191,7 @@ def _ctx(tmp_path, note: str):
     (tmp_path / "cache").mkdir(exist_ok=True)
     _commentary(tmp_path, note)
     Catalog(settings.catalog_db).scan(tmp_path)
+    ContentStore(settings.content_db).close()
     return AppContext(settings)
 
 
@@ -301,6 +303,7 @@ def _strong_pane(tmp_path, definition: str):
     (tmp_path / "cache").mkdir(exist_ok=True)
     _lexicon(tmp_path, definition)
     Catalog(settings.catalog_db).scan(tmp_path)
+    ContentStore(settings.content_db).close()
     pane = StrongPane(AppContext(settings))
     pane.resize(900, 500)
     pane.show()
@@ -343,6 +346,7 @@ def _bible_pane(tmp_path, *, note: str, extra_books: bool = False):
     catalog = Catalog(settings.catalog_db)
     catalog.scan(tmp_path)
     catalog.close()
+    ContentStore(settings.content_db).close()
     settings.bible_module = "bible_test.bblx"
     pane = BiblePane(AppContext(settings))
     pane.resize(1000, 800)
@@ -376,6 +380,7 @@ def test_bible_pane_click_in_strong_navigates(tmp_path):
     catalog = Catalog(settings.catalog_db)
     catalog.scan(tmp_path)
     catalog.close()
+    ContentStore(settings.content_db).close()
     settings.bible_module = "bible_test.bblx"
     pane = BiblePane(AppContext(settings))
     pane.resize(1000, 800)
@@ -522,6 +527,7 @@ def test_citation_chain_without_bible_does_not_move(tmp_path):
     (tmp_path / "cache").mkdir(exist_ok=True)
     _commentary(tmp_path, "note")
     Catalog(settings.catalog_db).scan(tmp_path)
+    ContentStore(settings.content_db).close()
     pane = BiblePane(AppContext(settings))
     pane.resize(1000, 800)
     pane.show()

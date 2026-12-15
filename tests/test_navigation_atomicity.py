@@ -17,6 +17,7 @@ from esword4linux.config import Settings
 from esword4linux.core.books import Reference
 from esword4linux.core.catalog import Catalog
 from esword4linux.core.context import AppContext
+from esword4linux.core.store import ContentStore
 from esword4linux.i18n import tr
 from esword4linux.ui.bible_view import BiblePane
 from esword4linux.ui.main_window import MainWindow
@@ -69,6 +70,7 @@ def window(tmp_path):
     catalog = Catalog(settings.catalog_db)
     catalog.scan(modules)
     catalog.close()
+    ContentStore(settings.content_db).close()
     win = MainWindow(AppContext(settings))
     win.resize(1100, 800)
     win.show()

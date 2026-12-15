@@ -1,0 +1,82 @@
+{
+  "version": "0.8.0",
+  "date": "2026-12-14",
+  "es": {
+    "title": "Novedades de esword4linux 0.8.0",
+    "sections": [
+      {
+        "heading": "Almacenamiento más sencillo",
+        "items": [
+          "Cada perfil usa una única base SQLite library.db para el catálogo, las páginas y la búsqueda.",
+          "La indexación de un módulo se guarda de forma atómica: catálogo, contenido y búsqueda quedan siempre coherentes."
+        ]
+      },
+      {
+        "heading": "Perfiles automáticos",
+        "items": [
+          "El primer arranque crea un perfil con tu usuario de Linux; no tienes que inventar un nombre.",
+          "Puedes elegir si library.db se guarda en la carpeta del perfil, junto a los módulos o en otra ubicación.",
+          "DEV y PROD están separados y no comparten la misma base."
+        ]
+      },
+      {
+        "heading": "Transición desde versiones anteriores",
+        "items": [
+          "Tus preferencias, ventanas, workspaces y selección de recursos se conservan.",
+          "El catálogo anterior se importa cuando es compatible; los índices se reconstruyen con el motor normal.",
+          "Tus datos antiguos no se borran hasta que tú lo autorices."
+        ]
+      },
+      {
+        "heading": "Limpieza opcional",
+        "items": [
+          "Administrar almacenamiento muestra qué datos antiguos ocupan espacio y permite eliminar solo los índices reconstruibles.",
+          "La configuración antigua, los respaldos y los archivos desconocidos no se seleccionan automáticamente."
+        ]
+      }
+    ],
+    "actions": [
+      "Completa el asistente de transición si aparece en este arranque.",
+      "Revisa Administrar almacenamiento cuando quieras recuperar espacio."
+    ]
+  },
+  "en": {
+    "title": "What's new in esword4linux 0.8.0",
+    "sections": [
+      {
+        "heading": "Simpler storage",
+        "items": [
+          "Each profile uses one SQLite library.db for the catalog, pages and search.",
+          "Indexing a module is atomic: catalog, content and search stay consistent."
+        ]
+      },
+      {
+        "heading": "Automatic profiles",
+        "items": [
+          "First launch creates a profile from your Linux user; you do not have to invent a name.",
+          "You can keep library.db in the profile folder, next to your modules, or in another location.",
+          "DEV and PROD are separate and never share the same database."
+        ]
+      },
+      {
+        "heading": "Transition from earlier versions",
+        "items": [
+          "Your preferences, windows, workspaces and resource selections are preserved.",
+          "The previous catalog is imported when compatible; indexes are rebuilt with the normal engine.",
+          "Your old data is not deleted until you explicitly authorize it."
+        ]
+      },
+      {
+        "heading": "Optional cleanup",
+        "items": [
+          "Manage Storage shows which old data uses space and lets you remove only reconstructible indexes.",
+          "Old configuration, backups and unknown files are never selected automatically."
+        ]
+      }
+    ],
+    "actions": [
+      "Complete the transition wizard if it appears on this launch.",
+      "Review Manage Storage whenever you want to recover space."
+    ]
+  }
+}

@@ -20,36 +20,17 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .esword.module import ESWORD_EXTS, EswordModule
+from .identity import (
+    FileChangedDuringRead,
+    FileSnapshot,
+    canonical_path,
+    legacy_uid,
+    new_uid,
+    quick_signature,
+    sha256_file,
+)
+from .library import LibraryDB, SchemaVersionError
 
-SCHEMA = """
-CREATE TABLE IF NOT EXISTS module (
-    id           INTEGER PRIMARY KEY AUTOINCREMENT,
-    path         TEXT UNIQUE NOT NULL,
-    rel_path     TEXT NOT NULL,
-    filename     TEXT NOT NULL,
-    ext          TEXT,
-    structure    TEXT,
-    kind         TEXT,
-    title        TEXT,
-    abbreviation TEXT,
-    language     TEXT DEFAULT 'es',
-    encrypted    INTEGER DEFAULT 0,
-    entries      INTEGER DEFAULT 0,
-    size         INTEGER DEFAULT 0,
-    mtime        REAL DEFAULT 0,
-    fingerprint  TEXT,
-    duplicate_of INTEGER,
-    index_status TEXT DEFAULT 'pending',
-    index_error  TEXT,
-    indexed_at   REAL
-);
-CREATE INDEX IF NOT EXISTS idx_module_kind ON module(kind);
-CREATE INDEX IF NOT EXISTS idx_module_status ON module(index_status);
-CREATE TABLE IF NOT EXISTS meta (
-    key TEXT PRIMARY KEY,
-    value TEXT
-);
-"""
 
 KIND_LABELS = {
     "bible": ("Biblias", "Bibles"),
@@ -312,15 +293,19 @@ class ScanResult:
     errors: int = 0
     removed: int = 0
     seconds: float = 0.0
+    complete: bool = True
 
 
 class Catalog:
-    def __init__(self, db_path: str | Path):
-        self.db_path = Path(db_path)
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        self.conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
-        self.conn.row_factory = sqlite3.Row
-        self.conn.executescript(SCHEMA)
+    def __init__(self, db: LibraryDB | str | Path, *, create: bool = True):
+        if isinstance(db, LibraryDB):
+            self.library = db
+            self._owns = False
+        else:
+            self.library = LibraryDB(db, create=create)
+            self._owns = True
+        self.db_path = self.library.path
+        self.conn = self.library.conn
         try:
             self.conn.execute(
                 "UPDATE module SET kind = 'dictionary' WHERE kind = 'twm' "
@@ -329,72 +314,401 @@ class Catalog:
             self.conn.commit()
         except Exception:
             pass
-        self.conn.commit()
 
     def close(self) -> None:
-        try:
-            self.conn.close()
-        except Exception:
-            pass
+        if self._owns:
+            self.library.close()
 
     # ── scanning ─────────────────────────────────────────────────────────
+    def _ensure_library(self, root: Path, root_real: Path) -> str:
+        row = self.conn.execute(
+            "SELECT uid FROM library WHERE root_real=?", (str(root_real),)
+        ).fetchone()
+        now = time.time()
+        if row is None:
+            # A fully moved library (old root gone, same relative modules)
+            # keeps its library identity. A second copy with the old root
+            # still present remains a distinct library.
+            candidates = []
+            for lib in self.conn.execute(
+                "SELECT uid, root_real FROM library WHERE root_real != ?",
+                (str(root_real),),
+            ):
+                old_root = Path(lib["root_real"])
+                if old_root.exists():
+                    continue
+                rels = [
+                    r[0] for r in self.conn.execute(
+                        "SELECT rel_path FROM module WHERE library_uid=?",
+                        (lib["uid"],),
+                    )
+                ]
+                if rels and all((root / rel).is_file() for rel in rels):
+                    candidates.append(lib["uid"])
+            if len(candidates) == 1:
+                uid = candidates[0]
+                self.conn.execute(
+                    "UPDATE library SET root_real=?, root_display=?, "
+                    "status='available', last_seen_at=? WHERE uid=?",
+                    (str(root_real), str(root), now, uid),
+                )
+            else:
+                uid = new_uid()
+                self.conn.execute(
+                    "INSERT INTO library(uid, root_real, root_display, status, "
+                    "created_at, last_seen_at) VALUES(?,?,?,?,?,?)",
+                    (uid, str(root_real), str(root), "available", now, now),
+                )
+        else:
+            uid = row["uid"]
+            self.conn.execute(
+                "UPDATE library SET root_display=?, status='available', "
+                "last_seen_at=? WHERE uid=?",
+                (str(root), now, uid),
+            )
+        self.set_meta("active_library_uid", uid)
+        return uid
+
     def scan(self, resources_dir: str | Path, progress=None) -> ScanResult:
-        """Indexes metadata for every module in the folder."""
+        """Scan metadata without deleting identities or indexed content.
+
+        A complete scan marks unseen modules unavailable. An empty, partial or
+        erroring scan never purges. Content pages are never deleted here.
+        """
+        with self.library.writer_lock():
+            return self._scan_locked(resources_dir, progress)
+
+    def _scan_locked(self, resources_dir: str | Path, progress=None) -> ScanResult:
         root = Path(resources_dir)
         started = time.time()
         result = ScanResult()
         if not root.is_dir():
             raise FileNotFoundError(f"resources folder does not exist: {root}")
-
-        files = sorted(self._walk_modules(root))
-        result.total = len(files)
+        root_real = canonical_path(root)
+        library_uid = self._ensure_library(root, root_real)
+        walk_errors: list[str] = []
+        raw_files = sorted(self._walk_modules(root, walk_errors))
+        # A symlink and its target resolve to the same canonical file. Keep a
+        # single primary entry, preferring the real file when both are inside
+        # the library, so a fresh scan never inserts the same path twice.
+        files_by_canonical: dict[str, Path] = {}
+        for candidate in raw_files:
+            key = str(canonical_path(candidate))
+            chosen = files_by_canonical.get(key)
+            if chosen is None:
+                files_by_canonical[key] = candidate
+            elif chosen.is_symlink() and not candidate.is_symlink():
+                files_by_canonical[key] = candidate
+        files = sorted(files_by_canonical.values())
+        result.errors += len(walk_errors)
+        result.total = len(raw_files)
+        result.skipped += len(raw_files) - len(files)
         force_meta = self.needs_metadata_refresh()
-        existing = {
-            r["path"]: (r["size"], r["mtime"], r["index_status"],
-                        r["kind"], r["structure"], r["entries"])
-            for r in self.conn.execute(
-                "SELECT path, size, mtime, index_status, kind, structure, entries "
-                "FROM module"
+        existing = [dict(r) for r in self.conn.execute("SELECT * FROM module")]
+        active_existing = [
+            r for r in existing
+            if r.get("library_uid") in (library_uid, None)
+        ]
+        by_path = {canonical_path(r["path"]): r for r in existing}
+        by_revision: dict[str, list[dict]] = {}
+        for row in existing:
+            if row.get("revision_hash"):
+                by_revision.setdefault(row["revision_hash"], []).append(row)
+        alias_rows = {
+            (a["path"], a["rel_path"]): a["module_id"]
+            for a in self.conn.execute(
+                "SELECT path, rel_path, module_id FROM module_alias "
+                "WHERE library_uid=?",
+                (library_uid,),
             )
         }
+        seen: set[int] = set()
+        stat_errors = 0
+        probe_errors = 0
+
+        def record(row: dict, path: Path, stat, meta: dict, revision: str,
+                   quick: str, status: str, identity_state: str,
+                   evidence: str) -> None:
+            rel = str(path.relative_to(root))
+            self.conn.execute(
+                "UPDATE module SET path=?, rel_path=?, filename=?, ext=?, "
+                "structure=?, kind=?, title=?, abbreviation=?, language=?, "
+                "encrypted=?, entries=?, size=?, mtime=?, mtime_ns=?, "
+                "ctime_ns=?, fingerprint=?, revision_hash=?, quick_sig=?, "
+                "library_uid=?, uid=COALESCE(uid, ?), availability='available', "
+                "availability_at=?, identity_state=?, identity_evidence=?, "
+                "index_status=? WHERE id=?",
+                (
+                    str(canonical_path(path)), rel, path.name,
+                    path.suffix.lower(), meta["structure"], meta["kind"],
+                    meta["title"], meta["abbreviation"], meta["language"],
+                    meta["encrypted"], meta["entries"], stat.st_size,
+                    stat.st_mtime, stat.st_mtime_ns, stat.st_ctime_ns,
+                    _fingerprint(path, stat.st_size), revision, quick,
+                    library_uid, row.get("uid") or new_uid(), time.time(),
+                    identity_state, evidence, status, row["id"],
+                ),
+            )
+            self._remember_alias(row["id"], library_uid, path, root, "canonical")
+            updated_row = self.conn.execute(
+                "SELECT * FROM module WHERE id=?", (row["id"],)
+            ).fetchone()
+            if updated_row is not None:
+                by_path[canonical_path(path)] = dict(updated_row)
+            seen.add(row["id"])
+
+        def create(path: Path, stat, meta: dict, revision: str, quick: str,
+                   uid: str | None = None, identity_state: str = "provisional",
+                   evidence: str = "") -> int:
+            rel = str(path.relative_to(root))
+            cur = self.conn.execute(
+                "INSERT INTO module(path, rel_path, filename, ext, structure, "
+                "kind, title, abbreviation, language, encrypted, entries, size, "
+                "mtime, mtime_ns, ctime_ns, fingerprint, revision_hash, "
+                "quick_sig, library_uid, uid, availability, availability_at, "
+                "identity_state, identity_evidence, index_status) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (
+                    str(canonical_path(path)), rel, path.name,
+                    path.suffix.lower(), meta["structure"], meta["kind"],
+                    meta["title"], meta["abbreviation"], meta["language"],
+                    meta["encrypted"], meta["entries"], stat.st_size,
+                    stat.st_mtime, stat.st_mtime_ns, stat.st_ctime_ns,
+                    _fingerprint(path, stat.st_size), revision, quick,
+                    library_uid, uid or new_uid(), "available", time.time(),
+                    identity_state, evidence, "pending",
+                ),
+            )
+            module_id = int(cur.lastrowid)
+            self._remember_alias(module_id, library_uid, path, root, "canonical")
+            created_row = self.conn.execute(
+                "SELECT * FROM module WHERE id=?", (module_id,)
+            ).fetchone()
+            if created_row is not None:
+                by_path[canonical_path(path)] = dict(created_row)
+            seen.add(module_id)
+            return module_id
 
         for i, path in enumerate(files, 1):
             if progress and i % 25 == 0:
                 progress(i, len(files), path.name)
             try:
                 stat = path.stat()
+                snapshot = FileSnapshot.capture(path)
             except OSError:
                 result.errors += 1
+                stat_errors += 1
                 continue
-            key = str(path)
-            prev = existing.get(key)
-            if (not force_meta and prev and prev[0] == stat.st_size
-                    and abs(prev[1] - stat.st_mtime) < 1):
-                result.skipped += 1
-                continue
+            path_real = canonical_path(path)
+            rel = str(path.relative_to(root))
+            prev = by_path.get(path_real)
+            if prev is None:
+                alias_id = alias_rows.get((str(path_real), rel))
+                if alias_id is not None:
+                    prev = next(
+                        (r for r in existing if r["id"] == alias_id), None
+                    )
             try:
                 meta = self._probe(path)
             except Exception:
                 result.errors += 1
+                probe_errors += 1
+                if prev is not None:
+                    self.conn.execute(
+                        "UPDATE module SET availability='unreadable', "
+                        "availability_at=? WHERE id=?",
+                        (time.time(), prev["id"]),
+                    )
+                    seen.add(prev["id"])
                 continue
-            status = prev[2] if prev else "pending"
-            if prev and (prev[0] != stat.st_size):
-                status = "pending"  # the file changed: reindex
-            # If the classification or the entry count changed (e.g. a new
-            # version groups harmonies better), the old FTS5 index no longer
-            # represents the module: it must be rebuilt.
-            if prev and (prev[3] != meta["kind"]
-                         or prev[4] != meta["structure"]
-                         or prev[5] != meta["entries"]):
-                status = "pending"
-            self._upsert(key, root, path, stat, meta, status)
-            if prev:
+
+            if prev is not None:
+                same_path = canonical_path(prev["path"]) == path_real
+                unchanged = (
+                    same_path
+                    and prev["size"] == stat.st_size
+                    and prev.get("mtime_ns") == stat.st_mtime_ns
+                    and prev.get("ctime_ns") == stat.st_ctime_ns
+                    and prev.get("availability") == "available"
+                    and not force_meta
+                )
+                if unchanged:
+                    result.skipped += 1
+                    seen.add(prev["id"])
+                    continue
+                try:
+                    quick = quick_signature(path, snapshot)
+                    revision = prev.get("revision_hash")
+                    if (
+                        not revision
+                        or prev.get("quick_sig") != quick
+                        or prev["size"] != stat.st_size
+                        or prev.get("mtime_ns") != stat.st_mtime_ns
+                        or prev.get("ctime_ns") != stat.st_ctime_ns
+                    ):
+                        revision = sha256_file(path, snapshot)
+                except (OSError, FileChangedDuringRead):
+                    result.errors += 1
+                    probe_errors += 1
+                    self.conn.execute(
+                        "UPDATE module SET availability='unreadable', "
+                        "availability_at=? WHERE id=?",
+                        (time.time(), prev["id"]),
+                    )
+                    seen.add(prev["id"])
+                    continue
+                if same_path:
+                    others = [
+                        r for r in by_revision.get(revision, [])
+                        if r["id"] != prev["id"]
+                    ]
+                    if others:
+                        self.conn.execute(
+                            "UPDATE module SET availability='available', "
+                            "availability_at=?, identity_state='ambiguous', "
+                            "identity_evidence=? WHERE id=?",
+                            (time.time(),
+                             "content hash already belongs to another module; "
+                             "path reuse/name swap not resolved",
+                             prev["id"]),
+                        )
+                        seen.add(prev["id"])
+                        result.updated += 1
+                        continue
+                    status = prev["index_status"]
+                    if revision != prev.get("revision_hash"):
+                        status = "stale" if status == "ready" else "pending"
+                    state = (
+                        "revision_unverified"
+                        if revision != prev.get("revision_hash")
+                        else "confirmed"
+                    )
+                    record(
+                        prev, path, stat, meta, revision, quick, status,
+                        state,
+                        "same path; strong hash differs (plausible revision)"
+                        if state != "confirmed"
+                        else "same path; strong revision check",
+                    )
+                    result.updated += 1
+                    continue
+                # A new location is only a move/rename when the bytes match
+                # the old revision exactly and the destination is free.
+                target_owner = by_path.get(path_real)
+                if target_owner is not None and target_owner["id"] != prev["id"]:
+                    self.conn.execute(
+                        "UPDATE module SET availability='available', "
+                        "availability_at=?, identity_state='ambiguous', "
+                        "identity_evidence=? WHERE id=?",
+                        (time.time(),
+                         "destination path belongs to another module; "
+                         "rename/swap not resolved",
+                         prev["id"]),
+                    )
+                    seen.add(prev["id"])
+                    result.updated += 1
+                    continue
+                if prev.get("revision_hash") and revision == prev["revision_hash"]:
+                    old_path = prev["path"]
+                    record(
+                        prev, path, stat, meta, revision, quick,
+                        prev["index_status"], "moved",
+                        "unique exact content hash at a new location",
+                    )
+                    self._remember_alias(
+                        prev["id"], library_uid, Path(old_path), root, "moved_from"
+                    )
+                    result.updated += 1
+                    continue
+                create(
+                    path, stat, meta, revision, quick, identity_state="ambiguous",
+                    evidence="new location with different content hash",
+                )
+                result.added += 1
+                continue
+
+            # No path/alias match: use a unique full-content match for moves,
+            # never title/name/size/count.
+            try:
+                quick = quick_signature(path, snapshot)
+                revision = sha256_file(path, snapshot)
+            except (OSError, FileChangedDuringRead):
+                result.errors += 1
+                probe_errors += 1
+                continue
+            candidates = list(by_revision.get(revision, []))
+            reusable = []
+            for r in candidates:
+                old = Path(r["path"])
+                if not old.exists():
+                    reusable.append(r)
+                else:
+                    try:
+                        if os.path.samefile(old, path):
+                            reusable.append(r)
+                    except OSError:
+                        pass
+            unseen = [r for r in reusable if r["id"] not in seen]
+            if len(reusable) == 1 and len(unseen) == 1:
+                prev = unseen[0]
+                record(
+                    prev, path, stat, meta, revision, quick,
+                    prev["index_status"], "moved",
+                    "unique exact content hash at a new path",
+                )
+                self._remember_alias(
+                    prev["id"], library_uid, Path(prev["path"]), root, "moved_from"
+                )
                 result.updated += 1
             else:
+                create(
+                    path, stat, meta, revision, quick,
+                    identity_state="confirmed" if not candidates else "ambiguous",
+                    evidence=(
+                        "new content; unique full hash"
+                        if not candidates
+                        else "one or more existing modules share this full hash"
+                    ),
+                )
                 result.added += 1
 
-        result.removed = self._purge_missing({str(p) for p in files})
-        self._mark_duplicates()
+        complete = (
+            not walk_errors
+            and stat_errors == 0
+            and not (not files and active_existing)
+        )
+        result.complete = complete
+        if complete:
+            for row in active_existing:
+                if row["id"] in seen:
+                    continue
+                self.conn.execute(
+                    "UPDATE module SET availability='missing', availability_at=? "
+                    "WHERE id=?",
+                    (time.time(), row["id"]),
+                )
+                result.removed += 1
+            self.conn.execute(
+                "UPDATE library SET status='available', last_scan_complete=? "
+                "WHERE uid=?",
+                (time.time(), library_uid),
+            )
+        else:
+            self.conn.execute(
+                "UPDATE library SET status=?, last_seen_at=? WHERE uid=?",
+                ("incomplete" if walk_errors or stat_errors or not files else "available",
+                 time.time(), library_uid),
+            )
+        self.conn.execute(
+            "INSERT INTO scan_run(started_at, finished_at, root_real, mode, "
+            "status, files_seen, errors, complete) VALUES(?,?,?,?,?,?,?,?)",
+            (
+                started, time.time(), str(root_real), "metadata",
+                "complete" if complete else "incomplete",
+                len(files), result.errors, int(complete),
+            ),
+        )
+        self._mark_duplicates(library_uid)
         self.conn.commit()
         result.seconds = time.time() - started
         self.set_meta("last_scan", time.strftime("%Y-%m-%dT%H:%M:%S"))
@@ -402,10 +716,31 @@ class Catalog:
         self.set_meta("metadata_version", METADATA_VERSION)
         return result
 
-    def _walk_modules(self, root: Path) -> list[Path]:
+    def _remember_alias(self, module_id: int, library_uid: str, path: Path,
+                        root: Path, kind: str) -> None:
+        try:
+            rel = str(path.relative_to(root))
+        except ValueError:
+            rel = path.name
+        self.conn.execute(
+            "INSERT INTO module_alias(module_id, library_uid, path, rel_path, "
+            "kind, first_seen, last_seen) VALUES(?,?,?,?,?,?,?) "
+            "ON CONFLICT(library_uid, path, module_id) DO UPDATE SET "
+            "rel_path=excluded.rel_path, kind=excluded.kind, "
+            "last_seen=excluded.last_seen",
+            (module_id, library_uid, str(canonical_path(path)), rel, kind,
+             time.time(), time.time()),
+        )
+
+    def _walk_modules(self, root: Path, errors: list[str] | None = None) -> list[Path]:
         """Walks the folder skipping `_duplicados`, VCS and hidden folders."""
         out: list[Path] = []
-        for dirpath, dirnames, filenames in os.walk(root):
+        errors = errors if errors is not None else []
+
+        def onerror(exc: OSError) -> None:
+            errors.append(str(exc))
+
+        for dirpath, dirnames, filenames in os.walk(root, onerror=onerror):
             dirnames[:] = [
                 d for d in dirnames
                 if d not in EXCLUDED_DIRS and not d.startswith(".")
@@ -419,7 +754,7 @@ class Catalog:
         return out
 
     def _purge_missing(self, existing: set[str]) -> int:
-        """Removes from the catalog the modules that are no longer on disk."""
+        """Legacy helper retained for explicit callers; never used by scan."""
         rows = self.conn.execute("SELECT id, path FROM module").fetchall()
         removed = 0
         for row in rows:
@@ -490,48 +825,87 @@ class Catalog:
             }
 
     def _upsert(self, key, root, path, stat, meta, status) -> None:
+        """Compatibility helper for callers that do not supply identity."""
         rel = str(path.relative_to(root))
+        uid = new_uid()
         self.conn.execute(
             """
-            INSERT INTO module (path, rel_path, filename, ext, structure, kind, title,
-                                abbreviation, language, encrypted, entries, size, mtime,
-                                fingerprint, index_status)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            INSERT INTO module (path, rel_path, filename, ext, structure, kind,
+                                title, abbreviation, language, encrypted, entries,
+                                size, mtime, mtime_ns, ctime_ns, fingerprint,
+                                index_status, uid, availability)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             ON CONFLICT(path) DO UPDATE SET
-                rel_path=excluded.rel_path, filename=excluded.filename, ext=excluded.ext,
-                structure=excluded.structure, kind=excluded.kind, title=excluded.title,
+                rel_path=excluded.rel_path, filename=excluded.filename,
+                ext=excluded.ext, structure=excluded.structure,
+                kind=excluded.kind, title=excluded.title,
                 abbreviation=excluded.abbreviation, language=excluded.language,
-                encrypted=excluded.encrypted, entries=excluded.entries, size=excluded.size,
-                mtime=excluded.mtime, fingerprint=excluded.fingerprint,
-                index_status=excluded.index_status
+                encrypted=excluded.encrypted, entries=excluded.entries,
+                size=excluded.size, mtime=excluded.mtime,
+                mtime_ns=excluded.mtime_ns, ctime_ns=excluded.ctime_ns,
+                fingerprint=excluded.fingerprint, index_status=excluded.index_status,
+                availability=excluded.availability,
+                uid=COALESCE(module.uid, excluded.uid)
             """,
-            (key, rel, path.name, path.suffix.lower(), meta["structure"], meta["kind"],
-             meta["title"], meta["abbreviation"], meta["language"], meta["encrypted"],
-             meta["entries"], stat.st_size, stat.st_mtime,
-             _fingerprint(path, stat.st_size), status),
+            (key, rel, path.name, path.suffix.lower(), meta["structure"],
+             meta["kind"], meta["title"], meta["abbreviation"], meta["language"],
+             meta["encrypted"], meta["entries"], stat.st_size, stat.st_mtime,
+             stat.st_mtime_ns, stat.st_ctime_ns, _fingerprint(path, stat.st_size),
+             status, uid, "available"),
         )
 
-    def _mark_duplicates(self) -> None:
-        self.conn.execute("UPDATE module SET duplicate_of = NULL")
+    def _mark_duplicates(self, library_uid: str | None = None) -> None:
+        where = " WHERE library_uid=?" if library_uid else ""
+        outer = " AND module.library_uid=?" if library_uid else ""
+        params = (library_uid,) if library_uid else ()
+        self.conn.execute(f"UPDATE module SET duplicate_of = NULL{where}", params)
+        # Exact full hash is strong evidence of equal bytes. The fallback
+        # fingerprint remains only for legacy rows without a revision hash.
         self.conn.execute(
-            """
+            f"""
             UPDATE module SET duplicate_of = (
                 SELECT m2.id FROM module m2
-                WHERE m2.fingerprint = module.fingerprint AND m2.id < module.id
+                WHERE m2.id < module.id
+                  AND (
+                    (module.revision_hash IS NOT NULL
+                     AND m2.revision_hash = module.revision_hash)
+                    OR (module.revision_hash IS NULL
+                        AND m2.revision_hash IS NULL
+                        AND m2.fingerprint = module.fingerprint)
+                  )
+                  {("AND m2.library_uid = module.library_uid") if library_uid else ""}
                 ORDER BY m2.id LIMIT 1
             )
             WHERE EXISTS (
                 SELECT 1 FROM module m2
-                WHERE m2.fingerprint = module.fingerprint AND m2.id < module.id
+                WHERE m2.id < module.id
+                  AND (
+                    (module.revision_hash IS NOT NULL
+                     AND m2.revision_hash = module.revision_hash)
+                    OR (module.revision_hash IS NULL
+                        AND m2.revision_hash IS NULL
+                        AND m2.fingerprint = module.fingerprint)
+                  )
+                  {("AND m2.library_uid = module.library_uid") if library_uid else ""}
             )
-            """
+            {outer}
+            """,
+            params,
         )
-        self.conn.commit()
 
     # ── queries ──────────────────────────────────────────────────────────
+    def _active_library_clause(self, column: str = "library_uid") -> tuple[str, tuple]:
+        active = self.get_meta("active_library_uid")
+        if active:
+            return f" AND ({column}=? OR {column} IS NULL)", (active,)
+        return "", ()
+
     def modules(self, kind: str | None = None, include_duplicates: bool = False) -> list[dict]:
         sql = "SELECT * FROM module WHERE 1=1"
         params: list = []
+        active_sql, active_params = self._active_library_clause()
+        sql += active_sql
+        params.extend(active_params)
         if kind:
             sql += " AND kind=?"
             params.append(kind)
@@ -545,17 +919,34 @@ class Catalog:
         return dict(row) if row else None
 
     def by_rel_path(self, rel_path: str) -> dict | None:
+        active = self.get_meta("active_library_uid")
         row = self.conn.execute(
-            "SELECT * FROM module WHERE rel_path=?", (rel_path,)
+            "SELECT * FROM module WHERE rel_path=? "
+            "AND (library_uid=? OR library_uid IS NULL) "
+            "ORDER BY CASE availability WHEN 'available' THEN 0 ELSE 1 END, id "
+            "LIMIT 1",
+            (rel_path, active),
+        ).fetchone()
+        if row is not None:
+            return dict(row)
+        row = self.conn.execute(
+            "SELECT m.* FROM module_alias a JOIN module m ON m.id=a.module_id "
+            "WHERE a.rel_path=? AND (a.library_uid=? OR a.library_uid IS NULL) "
+            "ORDER BY a.last_seen DESC LIMIT 1",
+            (rel_path, active),
         ).fetchone()
         return dict(row) if row else None
 
     def counts_by_kind(self, include_duplicates: bool = False) -> dict[str, int]:
-        where = "" if include_duplicates else " WHERE duplicate_of IS NULL"
+        active_sql, active_params = self._active_library_clause()
+        where = " WHERE 1=1" + active_sql
+        if not include_duplicates:
+            where += " AND duplicate_of IS NULL"
         return {
             r["kind"]: r["n"]
             for r in self.conn.execute(
-                f"SELECT kind, COUNT(*) AS n FROM module{where} GROUP BY kind"
+                f"SELECT kind, COUNT(*) AS n FROM module{where} GROUP BY kind",
+                active_params,
             )
         }
 
@@ -600,16 +991,27 @@ class Catalog:
         return out
 
     def status_counts(self) -> dict[str, int]:
+        active_sql, active_params = self._active_library_clause()
         return {
             r["index_status"]: r["n"]
             for r in self.conn.execute(
                 "SELECT index_status, COUNT(*) AS n FROM module "
-                "WHERE duplicate_of IS NULL GROUP BY index_status"
+                "WHERE duplicate_of IS NULL" + active_sql +
+                " GROUP BY index_status",
+                active_params,
             )
         }
 
-    def set_status(self, module_id: int, status: str, error: str | None = None,
-                   entries: int | None = None) -> None:
+    def set_status(
+        self,
+        module_id: int,
+        status: str,
+        error: str | None = None,
+        entries: int | None = None,
+        *,
+        revision_hash: str | None = None,
+        availability: str | None = None,
+    ) -> None:
         self.conn.execute(
             "UPDATE module SET index_status=?, index_error=?, indexed_at=? "
             "WHERE id=?",
@@ -617,14 +1019,24 @@ class Catalog:
         )
         if entries is not None:
             self.conn.execute("UPDATE module SET entries=? WHERE id=?", (entries, module_id))
-        self.conn.commit()
+        if revision_hash is not None:
+            self.conn.execute(
+                "UPDATE module SET revision_hash=? WHERE id=?",
+                (revision_hash, module_id),
+            )
+        if availability is not None:
+            self.conn.execute(
+                "UPDATE module SET availability=?, availability_at=? WHERE id=?",
+                (availability, time.time(), module_id),
+            )
+        self.library.commit_if_needed()
 
     def set_meta(self, key: str, value: str) -> None:
         self.conn.execute(
             "INSERT INTO meta(key, value) VALUES(?,?) "
             "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, value)
         )
-        self.conn.commit()
+        self.library.commit_if_needed()
 
     def get_meta(self, key: str) -> str | None:
         row = self.conn.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
@@ -634,4 +1046,8 @@ class Catalog:
         return self.get_meta("metadata_version") != METADATA_VERSION
 
     def is_empty(self) -> bool:
-        return self.conn.execute("SELECT COUNT(*) FROM module").fetchone()[0] == 0
+        active_sql, active_params = self._active_library_clause()
+        return self.conn.execute(
+            "SELECT COUNT(*) FROM module WHERE 1=1" + active_sql,
+            active_params,
+        ).fetchone()[0] == 0

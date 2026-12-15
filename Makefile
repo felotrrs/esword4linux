@@ -18,7 +18,7 @@ help:
 	@echo "  make deb       Build the native Debian package"
 	@echo "  make deb-src   Build the Debian source package (requires a clean tree)"
 	@echo "  make deb-src-verify  Build the source package and rebuild it offline"
-	@echo "  make clean     Remove the venv and cache"
+	@echo "  make clean     Remove generated test/bytecode artifacts only"
 
 install:
 	python3 -m venv $(VENV)
@@ -30,19 +30,19 @@ deps:
 	$(PIP) -q install -e ".[dev]"
 
 run:
-	$(PY) -m esword4linux
+	ESWORD4LINUX_PROFILE=dev $(PY) -m esword4linux
 
 scan:
-	$(PY) tools/bootstrap.py
+	ESWORD4LINUX_PROFILE=dev $(PY) tools/bootstrap.py
 
 encrypted:
-	$(PY) tools/prepare_encrypted.py
+	ESWORD4LINUX_PROFILE=dev $(PY) tools/prepare_encrypted.py
 
 dedup:
-	$(PY) tools/deduplicate.py --write-report
+	ESWORD4LINUX_PROFILE=dev $(PY) tools/deduplicate.py --write-report
 
 test:
-	$(PY) -m pytest -q
+	ESWORD4LINUX_PROFILE=test $(PY) -m pytest -q
 
 drift:
 	$(PY) tools/sync_esword_core.py
@@ -58,14 +58,14 @@ deb-src-verify:
 
 desktop:
 	@mkdir -p ~/.local/share/applications
-	@sed "s|@ROOT@|$(CURDIR)|g" packaging/esword4linux.desktop.in \
-		> ~/.local/share/applications/esword4linux.desktop
+	@sed "s|@ROOT@|$(CURDIR)|g" packaging/esword4linux-dev.desktop.in \
+		> ~/.local/share/applications/esword4linux-dev.desktop
 	@chmod +x "$(CURDIR)/run.sh"
 	@$(PY) tools/make_icons.py "$$HOME/.local/share/icons/hicolor"
 	@gtk-update-icon-cache -f -t ~/.local/share/icons/hicolor >/dev/null 2>&1 || true
 	@update-desktop-database ~/.local/share/applications >/dev/null 2>&1 || true
-	@echo "Installed: application + hicolor icons (16–512 px)"
+	@echo "Installed: DEV desktop entry + hicolor icons (16–512 px)"
 
 clean:
-	rm -rf $(VENV) .pytest_cache .cache
-	find . -name __pycache__ -type d -prune -exec rm -rf {} +
+	rm -rf .pytest_cache
+	find . -path ./.venv -prune -o -type d -name __pycache__ -exec rm -rf {} +

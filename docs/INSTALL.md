@@ -1,15 +1,14 @@
 # Installation guide — Linux Mint, Ubuntu and Arch-based distributions
 
 This guide covers, in order of preference, the public Launchpad PPA, the native
-Debian package of **esword4linux v0.7.0** and, as an alternative, a source
+Debian package of **esword4linux v0.8.0** and, as an alternative, a source
 installation. The `.deb` and the PPA are for Debian/Ubuntu-based systems; the
 source installation also runs on Arch-based distributions with their own package
-names. All of them keep user data in the XDG directories and never modify the
-e-Sword modules folder.
+names. All of them keep profile data in the new local registries and never
+modify the e-Sword modules folder.
 
-For v0.7.0, the source tree and tag are published, but the PPA still carries
-the 0.6.0 package. The v0.7.0 `.deb` can be built and validated locally from
-the tag; its binary publication requires separate authorization.
+The v0.8.0 candidate can be built from this tree; the PPA still carries the
+0.7.0 package. Binary publication of 0.8.0 requires separate authorization.
 
 ## Launchpad PPA (recommended on Ubuntu 24.04 LTS)
 
@@ -39,7 +38,7 @@ https://ppa.launchpadcontent.net/felotrrs/esword4linux/ubuntu noble main
 ### Verified target
 
 - **Ubuntu 24.04 LTS (noble), amd64**. The latest published PPA package remains
-  `0.6.0-1`; the `0.7.0-1` binary upload requires separate authorization.
+  `0.7.0-1`; the `0.8.0-1` candidate requires separate authorization.
 - **Lubuntu 24.04** was tested in a virtual machine with the 0.6.0 package: the
   APT installation worked and multiple Bible, dictionary and commentary modules
   loaded.
@@ -120,8 +119,8 @@ dist/deb/esword4linux_<version>_amd64.deb
 ```
 
 `<version>` is the Debian revision from `debian/changelog`. The latest package
-published in the PPA is `esword4linux_0.6.0-1_amd64.deb`; the `0.7.0-1`
-binary is a local validation build until publication is authorized separately.
+published in the PPA is `esword4linux_0.7.0-1_amd64.deb`; the `0.8.0-1`
+binary is a local candidate until publication is authorized separately.
 
 Useful variants:
 
@@ -144,7 +143,7 @@ make deb-src-verify    # also rebuilds the .deb offline
 ```
 
 Artifacts are written to `dist/src/` (`<version>` comes from
-`debian/changelog`, e.g. `0.7.0-1`):
+`debian/changelog`, e.g. `0.8.0-1`):
 
 ```text
 esword4linux_<upstream>.orig.tar.xz
@@ -202,15 +201,14 @@ sudo apt install ./dist/deb/esword4linux_<version>_amd64.deb
 ```
 
 To install the latest **published** PPA package instead, download
-`0.6.0-1` and install the file:
+`0.7.0-1` and install the file:
 
 ```bash
-curl -L -O https://ppa.launchpadcontent.net/felotrrs/esword4linux/ubuntu/pool/main/e/esword4linux/esword4linux_0.6.0-1_amd64.deb
-sudo apt install ./esword4linux_0.6.0-1_amd64.deb
+curl -L -O https://ppa.launchpadcontent.net/felotrrs/esword4linux/ubuntu/pool/main/e/esword4linux/esword4linux_0.7.0-1_amd64.deb
+sudo apt install ./esword4linux_0.7.0-1_amd64.deb
 ```
 
-The `0.7.0-1` package built locally is not published by this source/tag
-release; uploading it to the PPA requires separate authorization.
+The `0.8.0-1` candidate built locally is not published; uploading it to the PPA requires separate authorization.
 
 Then launch **esword4linux** from the desktop menu or run:
 
@@ -224,8 +222,7 @@ modules. No modules are bundled. Cancelling the folder dialog exits cleanly.
 ### Upgrade
 
 Install the newer `.deb` with the same command; `dpkg`/`apt` replaces the
-private runtime and keeps `~/.config/esword4linux/` and
-`~/.cache/esword4linux/` intact:
+private runtime and keeps `~/.esword4linux/` intact:
 
 ```bash
 sudo apt install ./esword4linux_<new-version>_amd64.deb
@@ -239,14 +236,13 @@ sudo apt remove esword4linux
 
 Removal deletes only package-owned files. It does **not** delete:
 
-- `~/.config/esword4linux/` (preferences and selected modules folder),
-- `~/.cache/esword4linux/` (catalog and optional FTS5 index),
+- `~/.esword4linux/` (profile registry, preferences and `library.db`),
 - your e-Sword modules folder.
 
 To remove the remaining user data explicitly:
 
 ```bash
-rm -rf ~/.config/esword4linux ~/.cache/esword4linux
+rm -rf ~/.esword4linux
 ```
 
 `apt purge` behaves like `apt remove` for these paths: they are user data, not
@@ -335,12 +331,12 @@ The commands and package names below were verified against:
 - The actual PySide6 Qt plugin `libqxcb.so` from the project virtual environment
 
 The project declares Python 3.10 or newer. Other Mint or Ubuntu releases were
-**not verified** for v0.7.0. In particular, Wayland was not verified; the
+**not verified** for v0.8.0. In particular, Wayland was not verified; the
 PySide6 package does include a Wayland platform plugin.
 
 On Python 3.14 and newer, pip skips PySide6 releases that do not publish a
-wheel for that interpreter, so the first `./run.sh` installs **PySide6 6.10.1
-or newer** even though the declared floor is 6.6. The current PySide6 release
+wheel for that interpreter, so `make install` installs **PySide6 6.10.1 or
+newer** even though the declared floor is 6.6. The current PySide6 release
 supports Python 3.10–3.15. This path is not part of the project's validated
 matrix.
 
@@ -370,8 +366,9 @@ sudo apt install -y curl unzip
 
 Notes:
 
-- `python3-pip` is not required for the source installation. `run.sh` creates a virtual environment and
-  uses the `pip` inside it.
+- `python3-pip` is not required for the source installation. `make install`
+  creates the virtual environment and uses the `pip` inside it. `run.sh` only
+  launches an existing, complete environment and diagnoses it otherwise.
 - `git` is only needed for the Git installation method.
 - `make` is only needed for `make install`, `make run`, `make desktop`,
   `make test`, `make scan`, `make encrypted`, `make dedup`, `make drift` and
@@ -442,8 +439,8 @@ Notes specific to Arch-based systems:
   can leave Arch in a partial-upgrade state. Update with `sudo pacman -Syu`
   first if the package databases are stale.
 
-Then continue with step 2. `run.sh` creates `.venv` and installs PySide6 and
-PyYAML from PyPI exactly as on Debian/Ubuntu.
+Then continue with step 2. `make install` creates `.venv` and installs
+PySide6 and PyYAML from PyPI exactly as on Debian/Ubuntu.
 
 ### 2. Install the application
 
@@ -452,55 +449,53 @@ PyYAML from PyPI exactly as on Debian/Ubuntu.
 ```bash
 git clone https://github.com/felotrrs/esword4linux.git
 cd esword4linux
+make install
 ./run.sh
 ```
 
-The first `./run.sh` creates `.venv`, installs PySide6-Essentials and PyYAML
-from PyPI, and opens the application.
-
-For a development setup that also installs `pytest`:
-
-```bash
-make install
-make run
-```
+`make install` creates `.venv` and installs PySide6-Essentials, PyYAML and the
+development test dependencies from PyPI. `./run.sh` then opens the application.
+It never creates or updates the environment by itself: if `.venv` is missing or
+incomplete it prints the exact `make install` / `make deps` command and exits.
 
 ### Option B — from a source ZIP/TAR archive
 
-Download the v0.7.0 source archive:
+Download the v0.8.0 candidate source archive:
 
-- [esword4linux v0.7.0 tar.gz](https://github.com/felotrrs/esword4linux/archive/refs/tags/v0.7.0.tar.gz)
-- [esword4linux v0.7.0 zip](https://github.com/felotrrs/esword4linux/archive/refs/tags/v0.7.0.zip)
+- [esword4linux v0.8.0 tar.gz](https://github.com/felotrrs/esword4linux/archive/refs/tags/v0.8.0.tar.gz)
+- [esword4linux v0.8.0 zip](https://github.com/felotrrs/esword4linux/archive/refs/tags/v0.8.0.zip)
 
 Extract it with your file manager, or from a terminal:
 
 ```bash
-curl -L -o esword4linux-v0.7.0.tar.gz \
-  https://github.com/felotrrs/esword4linux/archive/refs/tags/v0.7.0.tar.gz
-tar -xzf esword4linux-v0.7.0.tar.gz
-cd esword4linux-0.7.0
+curl -L -o esword4linux-v0.8.0.tar.gz \
+  https://github.com/felotrrs/esword4linux/archive/refs/tags/v0.8.0.tar.gz
+tar -xzf esword4linux-v0.8.0.tar.gz
+cd esword4linux-0.8.0
+make install
 ./run.sh
 ```
 
 For the ZIP archive:
 
 ```bash
-curl -L -o esword4linux-v0.7.0.zip \
-  https://github.com/felotrrs/esword4linux/archive/refs/tags/v0.7.0.zip
-unzip esword4linux-v0.7.0.zip
-cd esword4linux-0.7.0
+curl -L -o esword4linux-v0.8.0.zip \
+  https://github.com/felotrrs/esword4linux/archive/refs/tags/v0.8.0.zip
+unzip esword4linux-v0.8.0.zip
+cd esword4linux-0.8.0
+make install
 ./run.sh
 ```
 
 The command-line examples use `curl`, `tar` and `unzip`; a graphical file
 manager and archive tool work as well. The extracted folder is named
-`esword4linux-0.7.0`.
+`esword4linux-0.8.0`.
 
 ### 3. First launch and offline use
 
-The first installation needs Internet access because `run.sh` downloads
+The first installation needs Internet access because `make install` downloads
 PySide6-Essentials and PyYAML from PyPI. Once `.venv` exists and imports work,
-normal launches do not need network access.
+normal launches do not need network access; `run.sh` never contacts the network.
 
 On first launch, the application asks for the folder containing your e-Sword
 modules. Select the folder that contains your `.bblx`, `.bbli`, `.cmtx`,
@@ -527,7 +522,7 @@ make run
 
 ### Desktop launcher
 
-After `./run.sh` or `make install` has created `.venv`, run:
+After `make install` has created `.venv`, run:
 
 ```bash
 make desktop
@@ -535,7 +530,8 @@ make desktop
 
 This creates:
 
-- `~/.local/share/applications/esword4linux.desktop`
+- `~/.local/share/applications/esword4linux-dev.desktop` (DEV name and ID, so
+  it does not collide with an installed package)
 - `~/.local/share/icons/hicolor/<size>/apps/esword4linux.png` (16–512 px)
 
 The desktop entry runs `run.sh` from the **current checkout path**. If you move
@@ -562,31 +558,31 @@ application was installed from the PPA or from a `.deb`, use
 2. If you ran `make desktop`, remove the desktop entry and icons:
 
    ```bash
-   rm -f ~/.local/share/applications/esword4linux.desktop
+   rm -f ~/.local/share/applications/esword4linux-dev.desktop
    rm -f ~/.local/share/icons/hicolor/*/apps/esword4linux.png
    gtk-update-icon-cache -f -t ~/.local/share/icons/hicolor 2>/dev/null || true
    update-desktop-database ~/.local/share/applications 2>/dev/null || true
    ```
 
-The following user data is **preserved** by default:
+The following DEV user data is **preserved** by default:
 
 | Path | Contents |
 |---|---|
-| `~/.config/esword4linux/` | Preferences (`settings.json`) |
-| `~/.cache/esword4linux/` | Catalog (`catalog.db`) and search index (`content.db`) |
+| `<repo>/.esword4linux/profiles.json` | DEV profile registry |
+| `<repo>/.esword4linux/profiles/<profile>/` | DEV `config.json`, `library.db` and `updates.json` |
 
 Remove them only if you want a completely clean uninstall:
 
 ```bash
-rm -rf ~/.config/esword4linux ~/.cache/esword4linux
+rm -rf <repo>/.esword4linux
 ```
 
 Your e-Sword modules folder is never modified by esword4linux. Delete it only
 if you want to remove your own modules.
 
-`make clean` removes only `.venv`, `.pytest_cache` and the repository `.cache`.
-It does **not** remove the XDG configuration/cache, the desktop entry or the
-icons.
+`make clean` removes only `.pytest_cache` and Python bytecode. It does **not**
+remove `.venv`, the profile registries, the modules folder, the desktop
+entry or the icons. Remove `.venv` explicitly only when you want to reinstall.
 
 ## Troubleshooting
 
@@ -702,7 +698,7 @@ package mirror, then retry:
 
 ```bash
 rm -rf .venv
-./run.sh
+make install
 ```
 
 ### The desktop entry does not appear
@@ -711,7 +707,7 @@ Run `make desktop` again from the checkout, then log out and back in. Verify
 that the file exists:
 
 ```bash
-ls -l ~/.local/share/applications/esword4linux.desktop
+ls -l ~/.local/share/applications/esword4linux-dev.desktop
 ```
 
 ### The launcher stopped working after moving the project
@@ -765,21 +761,34 @@ For a real-library startup measurement, copy the profile and cache so the
 application's normal configuration is untouched, then run the opt-in probe:
 
 ```bash
-mkdir -p /tmp/esw-config-copy
-cp -a ~/.config/esword4linux /tmp/esw-config-copy/esword4linux
-cp -a ~/.cache/esword4linux /tmp/esw-cache-copy
+SESSION=/tmp/esw-session
+mkdir -m 700 "$SESSION"
+eval "$(.venv/bin/python tools/test_session.py \
+  --root "$SESSION" --adopt-existing)"
 
-XDG_CONFIG_HOME=/tmp/esw-config-copy \
-XDG_CACHE_HOME=/tmp/esw-cache-copy \
+mkdir -p "$XDG_CONFIG_HOME/esword4linux-test" \
+  "$XDG_CACHE_HOME/esword4linux-test"
+# Copy the profile's library.db, never the live file.
+cp -a ~/.esword4linux/profiles/<profile>/library.db \
+  "$XDG_CACHE_HOME/esword4linux-test/library.db"
+python3 - <<'PY'
+import json, os, pathlib
+p = pathlib.Path(os.environ["XDG_CONFIG_HOME"]) / "esword4linux-test" / "settings.json"
+p.write_text(json.dumps({
+    "resources_dir": os.environ.get("ESWORD4LINUX_DIAG_MODULES", ""),
+    "cache_dir": str(pathlib.Path(os.environ["XDG_CACHE_HOME"]) / "esword4linux-test"),
+}, indent=2) + "\n")
+PY
+
 .venv/bin/python tools/startup_diagnose.py \
-  --cache-dir /tmp/esw-cache-copy \
+  --cache-dir "$XDG_CACHE_HOME/esword4linux-test" \
   --out /tmp/esw-startup-1.json
 ```
 
-The tool refuses the real `~/.config/esword4linux/settings.json` and the real
-`~/.cache/esword4linux`, requires `--cache-dir`, and closes the window through
-the normal safe worker shutdown. It writes no module names, paths, text or
-keys; only counts and phase timings.
+The tool requires the TEST session, refuses a cache outside its authorized
+root and refuses the real PROD cache. It requires `--cache-dir`, and closes the
+window through the normal safe worker shutdown. It writes no module names,
+paths, text or keys; only counts and phase timings.
 
 Repeat 3–5 times with the same copies (warm) or with a fresh cache copy
 (cold), and share only the JSON files. The report contains phase timings and

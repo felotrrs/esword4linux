@@ -180,6 +180,31 @@ def raise_crypto_backend_error(_args):
     )
 
 
+def raise_programming_error(_args):
+    """Picklable worker with a programming bug (must never be retried)."""
+    raise TypeError("synthetic worker programming error")
+
+
+def _worker_only_error(args, error: BaseException):
+    import os
+    from esword4linux.core.esword.decrypt import backend_report
+
+    if os.getpid() != int(os.environ["ESWORD_TEST_PARENT_PID"]):
+        raise error
+    blobs, _key = args
+    return ([""] * len(blobs), backend_report())
+
+
+def raise_os_error_in_child(args):
+    """Worker OSError that the parent would survive sequentially."""
+    _worker_only_error(args, OSError("synthetic worker OSError"))
+
+
+def raise_eof_error_in_child(args):
+    """Worker EOFError that the parent would survive sequentially."""
+    _worker_only_error(args, EOFError("synthetic worker EOFError"))
+
+
 def make_map(path: Path) -> Path:
     conn = sqlite3.connect(path)
     try:

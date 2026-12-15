@@ -7,17 +7,22 @@ applies the theme, language and typography live.
 from __future__ import annotations
 
 import html as _html
+from pathlib import Path
 
 from PySide6.QtGui import QFontDatabase
 from PySide6.QtWidgets import (
-    QComboBox, QDialog, QDialogButtonBox, QGridLayout, QGroupBox,
-    QHBoxLayout, QLabel, QSpinBox, QTabWidget, QTextBrowser, QVBoxLayout,
-    QWidget,
+    QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QGridLayout,
+    QGroupBox, QHBoxLayout, QLabel, QMessageBox, QPushButton, QSpinBox,
+    QTabWidget, QTextBrowser, QVBoxLayout, QWidget,
 )
 
 from .. import i18n
 from ..config import Settings
 from ..core.context import AppContext
+from ..core.legacy import detect_legacy
+from ..core.runtime import detect_environment
+from ..core.storage import StorageError, move_database
+from .cleanup_dialog import CleanupDialog
 from ..i18n import tr
 from .theme import document_css, palette
 
@@ -51,6 +56,7 @@ class PreferencesDialog(QDialog):
         self.tabs = QTabWidget()
         self.tabs.addTab(self._appearance_tab(), tr("prefs.tab.appearance"))
         self.tabs.addTab(self._language_tab(), tr("prefs.tab.language"))
+        self.tabs.addTab(self._profiles_tab(), tr("prefs.tab.profiles"))
         layout.addWidget(self.tabs, 1)
 
         buttons = QDialogButtonBox(
@@ -180,6 +186,90 @@ class PreferencesDialog(QDialog):
 
         layout.addWidget(box)
         return family, size
+
+    def _profiles_tab(self) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(6, 10, 6, 6)
+        layout.setSpacing(10)
+        box = QGroupBox(tr("prefs.profile"))
+        form = QFormLayout(box)
+        form.setContentsMargins(12, 8, 12, 10)
+        profile = getattr(self.settings, "_profile", None)
+        form.addRow(tr("prefs.profile.name"),
+                    QLabel(profile.name if profile else "—"))
+        form.addRow(tr("prefs.profile.environment"),
+                    QLabel(self.settings.profile.upper()))
+        form.addRow(tr("prefs.profile.modules"),
+                    QLabel(self.settings.resources_dir or "—"))
+        form.addRow(tr("prefs.profile.database"),
+                    QLabel(str(self.settings.library_db)))
+        layout.addWidget(box)
+        self.move_button = QPushButton(tr("prefs.profile.move"))
+        self.move_button.setEnabled(profile is not None)
+        self.move_button.clicked.connect(self._move_library)
+        layout.addWidget(self.move_button)
+        self.manage_button = QPushButton(tr("prefs.profile.manage"))
+        self.manage_button.setEnabled(profile is not None)
+        self.manage_button.clicked.connect(self._manage_storage)
+        layout.addWidget(self.manage_button)
+        note = QLabel(tr("prefs.profile.move_note"))
+        note.setWordWrap(True)
+        note.setObjectName("appSubtitle")
+        layout.addWidget(note)
+        layout.addStretch(1)
+        return page
+
+    def _manage_storage(self) -> None:
+        profile = getattr(self.settings, "_profile", None)
+        registry = getattr(self.settings, "_registry", None)
+        if profile is None or registry is None:
+            return
+        try:
+            environment = detect_environment()
+            legacy = detect_legacy(environment)
+        except Exception:
+            legacy = []
+        CleanupDialog(
+            legacy[0] if legacy else None, profile, registry, self
+        ).exec()
+
+    def _move_library(self) -> None:
+        profile = getattr(self.settings, "_profile", None)
+        registry = getattr(self.settings, "_registry", None)
+        if profile is None or registry is None:
+            return
+        folder = QFileDialog.getExistingDirectory(
+            self, tr("prefs.profile.move_dialog"), str(Path.home())
+        )
+        if not folder:
+            return
+        destination = Path(folder) / profile.name / "library.db"
+        if destination.exists():
+            QMessageBox.warning(
+                self, tr("prefs.profile.move"),
+                tr("prefs.profile.move_exists", path=destination),
+            )
+            return
+        if QMessageBox.question(
+            self, tr("prefs.profile.move"),
+            tr("prefs.profile.move_confirm", source=profile.database_path,
+               destination=destination),
+        ) != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            move_database(
+                profile.database_path, destination,
+                profile_uuid=profile.uuid, environment=profile.environment,
+            )
+            registry.update_database(profile, destination)
+        except (StorageError, OSError, Exception) as exc:  # noqa: BLE001
+            QMessageBox.critical(self, tr("prefs.profile.move"), str(exc))
+            return
+        QMessageBox.information(
+            self, tr("prefs.profile.move"),
+            tr("prefs.profile.move_done", path=destination),
+        )
 
     # ── values ───────────────────────────────────────────────────────────
     @staticmethod

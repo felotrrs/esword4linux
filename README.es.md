@@ -89,7 +89,7 @@ no por la extensión, y no modifica ni un byte de tu biblioteca.
 
 ## Requisitos
 
-El entorno de referencia para v0.7.0 es:
+El entorno de referencia para v0.8.0 es:
 
 - **Ubuntu 24.04 LTS (noble), amd64** — verificado instalando desde el PPA de
   Launchpad (ver *Instalación*). Lubuntu 24.04 se probó en una máquina virtual:
@@ -99,12 +99,13 @@ El entorno de referencia para v0.7.0 es:
 - **Python 3.12.3**
 - Una sesión gráfica de escritorio. Esta guía se verificó en X11; el paquete de
   PySide6 incluye un plugin de Wayland, pero Wayland no se verificó.
-- **Conexión a Internet la primera vez** que ejecutes `./run.sh` o
-  `make install`, para descargar las dependencias de Python desde PyPI. Una vez
-  creado el entorno virtual, los arranques normales funcionan sin red.
+- **Conexión a Internet la primera vez** que ejecutes `make install`, para
+  descargar las dependencias de Python desde PyPI. Una vez creado el entorno
+  virtual, los arranques normales funcionan sin red; `run.sh` nunca lo
+  actualiza.
 
 El proyecto declara Python 3.10 o superior. El entorno de referencia para
-v0.7.0 es Ubuntu 24.04 / Linux Mint 22.x; Ubuntu 26.04 y las distribuciones
+v0.8.0 es Ubuntu 24.04 / Linux Mint 22.x; Ubuntu 26.04 y las distribuciones
 basadas en Arch están **probadas por la comunidad**, no validadas
 oficialmente, y otras versiones y arquitecturas no se verificaron. Los
 recuentos de pruebas de la guía de instalación son instantáneas históricas de
@@ -162,7 +163,7 @@ Página del PPA: <https://launchpad.net/~felotrrs/+archive/ubuntu/esword4linux>
   oficial de Ubuntu. Ubuntu no revisa ni da soporte a sus paquetes.
 - El objetivo verificado es **Ubuntu 24.04 LTS (noble) en amd64**. El paquete
   publicado más reciente del PPA sigue siendo `0.6.0-1`; la subida binaria de
-  `0.7.0-1` requiere autorización separada y no está implícita en la
+  `0.8.0-1` requiere autorización separada y no está implícita en la
   publicación del código/tag. Lubuntu 24.04 se probó en una máquina virtual con
   el paquete 0.6.0: la instalación con APT funcionó y varios módulos de biblia,
   diccionario y comentario cargaron correctamente.
@@ -176,7 +177,7 @@ Página del PPA: <https://launchpad.net/~felotrrs/+archive/ubuntu/esword4linux>
   sudo apt upgrade
   ```
 
-  `apt` conserva `~/.config/esword4linux/` y `~/.cache/esword4linux/`.
+  `apt` conserva `~/.esword4linux/` (perfiles y `library.db`).
 
 Para desinstalarlo:
 
@@ -187,13 +188,13 @@ sudo add-apt-repository --remove ppa:felotrrs/esword4linux
 
 ### Paquete Debian nativo (Ubuntu 24.04 / Linux Mint 22.x)
 
-El código/tag v0.7.0 está publicado, pero la distribución binaria es un paso
+El candidato v0.8.0 puede construirse desde este árbol, pero la distribución binaria es un paso
 separado que requiere autorización explícita. Construye el paquete localmente
 desde este tag:
 
 ```bash
 packaging/build-deb.sh
-sudo apt install ./dist/deb/esword4linux_0.7.0-1_amd64.deb
+sudo apt install ./dist/deb/esword4linux_0.8.0-1_amd64.deb
 esword4linux
 ```
 
@@ -226,40 +227,36 @@ principales de Debian/Ubuntu.
 ```bash
 git clone https://github.com/felotrrs/esword4linux.git
 cd esword4linux
+make install
 ./run.sh
 ```
 
-El primer `./run.sh` crea `.venv`, instala PySide6-Essentials y PyYAML desde
-PyPI y abre la aplicación. Este primer paso necesita Internet. Los arranques
-posteriores usan el entorno ya creado y funcionan sin red.
-
-Para desarrollo, `make install` crea el mismo entorno virtual e instala además
-el extra `dev` (`pytest`):
-
-```bash
-make install
-make run
-```
+`make install` crea `.venv`, instala PySide6-Essentials, PyYAML y el extra
+`dev` (`pytest`) desde PyPI, y necesita Internet. Los arranques posteriores usan
+el entorno ya creado y funcionan sin red. `run.sh` nunca crea ni actualiza el
+entorno: si falta o está incompleto, imprime el comando exacto
+`make install` / `make deps` y termina.
 
 ### Desde un archivo ZIP/TAR de código fuente
 
-Descarga el código fuente de v0.7.0 desde GitHub:
+Descarga el código fuente de v0.8.0 desde GitHub:
 
-- [esword4linux v0.7.0 tar.gz](https://github.com/felotrrs/esword4linux/archive/refs/tags/v0.7.0.tar.gz)
-- [esword4linux v0.7.0 zip](https://github.com/felotrrs/esword4linux/archive/refs/tags/v0.7.0.zip)
+- [esword4linux v0.8.0 tar.gz](https://github.com/felotrrs/esword4linux/archive/refs/tags/v0.8.0.tar.gz)
+- [esword4linux v0.8.0 zip](https://github.com/felotrrs/esword4linux/archive/refs/tags/v0.8.0.zip)
 
 Extráelo con tu gestor de archivos o desde una terminal:
 
 ```bash
-curl -L -o esword4linux-v0.7.0.tar.gz \
-  https://github.com/felotrrs/esword4linux/archive/refs/tags/v0.7.0.tar.gz
-tar -xzf esword4linux-v0.7.0.tar.gz
+curl -L -o esword4linux-v0.8.0.tar.gz \
+  https://github.com/felotrrs/esword4linux/archive/refs/tags/v0.8.0.tar.gz
+tar -xzf esword4linux-v0.8.0.tar.gz
 cd esword4linux-0.7.0
+make install
 ./run.sh
 ```
 
 Para el ZIP, sustituye la descarga y la extracción por
-`curl -L -o esword4linux-v0.7.0.zip ...` y `unzip esword4linux-v0.7.0.zip`.
+`curl -L -o esword4linux-v0.8.0.zip ...` y `unzip esword4linux-v0.8.0.zip`.
 Los ejemplos de terminal usan `curl`, `tar` y `unzip`; también puedes usar el
 gestor de archivos.
 
@@ -286,16 +283,16 @@ make run
 
 ### Lanzador de escritorio
 
-Después de que `./run.sh` o `make install` hayan creado el entorno virtual,
-ejecuta:
+Después de que `make install` haya creado el entorno virtual, ejecuta:
 
 ```bash
 make desktop
 ```
 
-Esto instala `~/.local/share/applications/esword4linux.desktop` y los iconos de
-la aplicación en `~/.local/share/icons/hicolor/`. El lanzador usa el script
-`run.sh` de la **ubicación actual del checkout**; si mueves o borras el
+Esto instala `~/.local/share/applications/esword4linux-dev.desktop` (una entrada
+DEV con nombre e ID propios, para no colisionar con el paquete instalado) y los
+iconos de la aplicación en `~/.local/share/icons/hicolor/`. El lanzador usa el
+script `run.sh` de la **ubicación actual del checkout**; si mueves o borras el
 checkout, la entrada del menú deja de funcionar. Ejecuta `make desktop` de nuevo
 desde la nueva ubicación para repararla.
 
@@ -324,29 +321,28 @@ objetivo `make uninstall`.
 2. Si ejecutaste `make desktop`, elimina el lanzador y los iconos:
 
    ```bash
-   rm -f ~/.local/share/applications/esword4linux.desktop
+   rm -f ~/.local/share/applications/esword4linux-dev.desktop
    rm -f ~/.local/share/icons/hicolor/*/apps/esword4linux.png
    gtk-update-icon-cache -f -t ~/.local/share/icons/hicolor 2>/dev/null || true
    update-desktop-database ~/.local/share/applications 2>/dev/null || true
    ```
 
-Tus preferencias y la caché de búsqueda se **conservan** por defecto:
+El perfil DEV y `library.db` se **conservan** por defecto:
 
-- `~/.config/esword4linux/` (preferencias)
-- `~/.cache/esword4linux/` (catálogo e índice de búsqueda)
+- `<repo>/.esword4linux/` (registro, configuración y base de datos)
 
 Elimínalos manualmente solo si quieres una desinstalación completamente limpia:
 
 ```bash
-rm -rf ~/.config/esword4linux ~/.cache/esword4linux
+rm -rf <repo>/.esword4linux
 ```
 
 esword4linux nunca modifica tu carpeta de módulos de e-Sword. Bórrala solo si
 quieres eliminar tus propios módulos.
 
-`make clean` elimina únicamente `.venv`, `.pytest_cache` y el `.cache` del
-repositorio; **no** elimina la configuración/caché XDG ni el lanzador y los
-iconos del escritorio.
+`make clean` elimina únicamente `.pytest_cache` y los bytecode de Python; **no**
+elimina `.venv`, la configuración/caché XDG, la carpeta de módulos ni el
+lanzador y los iconos del escritorio.
 
 ## Leer no es indexar
 
@@ -371,13 +367,13 @@ Ningún módulo se indexa ni se descifra automáticamente al arrancar.
 
 ## Estado de distribución
 
-**v0.7.0** se distribuye como código Git y como los archivos fuente que genera
-GitHub desde el tag. El paquete Debian nativo para Ubuntu 24.04 / Linux Mint
-22.x (amd64) puede construirse y validarse localmente desde este tag; la
+El candidato **v0.8.0** se prepara desde este árbol Git; los archivos fuente del
+tag de GitHub y el paquete Debian nativo para Ubuntu 24.04 / Linux Mint
+22.x (amd64) pueden construirse y validarse localmente desde este árbol; la
 publicación binaria a través del PPA público
 [`ppa:felotrrs/esword4linux`](https://launchpad.net/~felotrrs/+archive/ubuntu/esword4linux)
 sigue siendo un paso separado que requiere autorización explícita (el PPA
-mantiene actualmente `0.6.0-1`). Todavía no se proporciona AppImage, Flatpak ni
+mantiene actualmente `0.7.0-1`). Todavía no se proporciona AppImage, Flatpak ni
 Snap. Consulta
 [`docs/INSTALL.md`](docs/INSTALL.md#distribution-status-and-validation-matrix)
 para ver qué se validó realmente.
@@ -387,12 +383,17 @@ para ver qué se validó realmente.
 | Qué | Dónde |
 |---|---|
 | Módulos | Tu propia carpeta, en solo lectura |
-| Preferencias | `~/.config/esword4linux/settings.json` |
-| Catálogo | `~/.cache/esword4linux/catalog.db` |
-| Índice de búsqueda | `~/.cache/esword4linux/content.db` |
+| Registro de perfiles | `~/.esword4linux/profiles.json` (PROD) |
+| Configuración del perfil | `~/.esword4linux/profiles/<perfil>/config.json` (PROD) |
+| Base de datos | `~/.esword4linux/profiles/<perfil>/library.db` (PROD, predeterminada) |
+| Historial de actualizaciones | `~/.esword4linux/profiles/<perfil>/updates.json` (PROD) |
 
-El catálogo y el índice son regenerables. Borrar la caché es seguro; tus módulos
-no se tocan.
+El checkout de código fuente usa el perfil DEV en `<repo>/.esword4linux/`.
+`library.db` puede guardarse junto a los módulos o en otra carpeta; la
+configuración y el historial de actualizaciones permanecen siempre en el
+registro fijo. TEST usa una sesión temporal exclusiva. Los datos XDG de
+0.5–0.7 se detectan y conservan durante la transición; no se borran
+automáticamente.
 
 ## Familias de módulos compatibles
 

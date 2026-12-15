@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -14,6 +15,17 @@ import yaml
 
 from tools.release import launchpad, validate_release, verify_artifacts
 from tools.release.gpg_tools import GpgError, normalize_fingerprint
+
+# Release tests depend on separate Debian tools.  Missing one must skip only
+# the tests that actually need it, not every release-validation test.
+needs_dpkg = pytest.mark.skipif(
+    shutil.which("dpkg") is None,
+    reason="needs dpkg (Debian version comparison)",
+)
+needs_dpkg_parsechangelog = pytest.mark.skipif(
+    shutil.which("dpkg-parsechangelog") is None,
+    reason="needs dpkg-parsechangelog (Debian changelog parsing)",
+)
 
 
 def test_stable_tag_validation():
@@ -95,6 +107,7 @@ def _inspect(monkeypatch, sources, builds, binaries=None):
     )
 
 
+@needs_dpkg
 def test_launchpad_pending_with_failed_build_blocks(monkeypatch):
     result = _inspect(
         monkeypatch,
@@ -105,6 +118,7 @@ def test_launchpad_pending_with_failed_build_blocks(monkeypatch):
     assert result["action"] == "block"
 
 
+@needs_dpkg
 def test_launchpad_unknown_signer_blocks(monkeypatch):
     result = _inspect(
         monkeypatch,
@@ -115,6 +129,7 @@ def test_launchpad_unknown_signer_blocks(monkeypatch):
     assert result["provenance"] == "unknown"
 
 
+@needs_dpkg
 def test_launchpad_conflicting_signer_blocks(monkeypatch):
     result = _inspect(
         monkeypatch,
@@ -125,6 +140,7 @@ def test_launchpad_conflicting_signer_blocks(monkeypatch):
     assert result["provenance"] == "conflict"
 
 
+@needs_dpkg
 def test_launchpad_expected_published_version_skips(monkeypatch):
     result = _inspect(
         monkeypatch,
@@ -146,6 +162,7 @@ def test_launchpad_api_error_is_fatal(monkeypatch):
         )
 
 
+@needs_dpkg
 def test_launchpad_lower_revision_blocks(monkeypatch):
     result = _inspect(
         monkeypatch,
@@ -195,6 +212,7 @@ def _source_tree(tmp_path: Path, version: str = "0.7.0") -> Path:
     return root
 
 
+@needs_dpkg_parsechangelog
 def test_release_identity_is_consistent(tmp_path):
     root = _source_tree(tmp_path)
     result = validate_release.validate_identity(root, "0.7.0")
@@ -205,6 +223,43 @@ def test_release_identity_is_consistent(tmp_path):
 def test_release_identity_rejects_wrong_version(tmp_path):
     root = _source_tree(tmp_path, version="0.7.1")
     with pytest.raises(validate_release.ValidationError):
+        validate_release.validate_identity(root, "0.7.0")
+
+
+def test_launchpad_reports_missing_dpkg(monkeypatch):
+    real_which = shutil.which
+
+    def missing_dpkg(name, *args, **kwargs):
+        if name == "dpkg":
+            return None
+        return real_which(name, *args, **kwargs)
+
+    def no_run(*_args, **_kwargs):
+        raise AssertionError("dpkg must not be invoked when it is missing")
+
+    monkeypatch.setattr(shutil, "which", missing_dpkg)
+    monkeypatch.setattr(launchpad.subprocess, "run", no_run)
+    with pytest.raises(launchpad.LaunchpadError, match="dpkg"):
+        launchpad.deb_version_compare("0.7.1-1", "0.7.0-1")
+
+
+def test_release_changelog_reports_missing_dpkg_parsechangelog(tmp_path, monkeypatch):
+    root = _source_tree(tmp_path)
+    real_which = shutil.which
+
+    def missing_parsechangelog(name, *args, **kwargs):
+        if name == "dpkg-parsechangelog":
+            return None
+        return real_which(name, *args, **kwargs)
+
+    def no_run(*_args, **_kwargs):
+        raise AssertionError(
+            "dpkg-parsechangelog must not be invoked when it is missing"
+        )
+
+    monkeypatch.setattr(shutil, "which", missing_parsechangelog)
+    monkeypatch.setattr(validate_release.subprocess, "run", no_run)
+    with pytest.raises(validate_release.ValidationError, match="dpkg-parsechangelog"):
         validate_release.validate_identity(root, "0.7.0")
 
 

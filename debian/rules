@@ -37,6 +37,7 @@ override_dh_auto_build:
 		--manifest "$(CURDIR)/packaging/runtime-manifest.yaml"
 
 override_dh_auto_test:
+	python3 -B -c "import json; from pathlib import Path; m=json.loads(Path('packaging/install.json').read_text()); assert m['version'] == '$(shell dpkg-parsechangelog -SVersion)', (m['version'], '$(shell dpkg-parsechangelog -SVersion)')"
 	python3 -B packaging/validate_runtime.py \
 		--root "$(CURDIR)/.build/runtime"
 	python3 -B packaging/validate_icons.py

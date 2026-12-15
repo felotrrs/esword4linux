@@ -30,6 +30,9 @@ from crypto_support import (
     make_dictionary,
     make_map,
     make_reference,
+    raise_eof_error_in_child,
+    raise_os_error_in_child,
+    raise_programming_error,
     wrap_sqliteplus,
 )
 
@@ -160,6 +163,7 @@ def test_index_and_search_are_logically_equal(tmp_path, monkeypatch):
         )
         catalog = Catalog(settings.catalog_db)
         catalog.scan(modules)
+        ContentStore(settings.content_db).close()
         ctx = AppContext(settings)
         reports: dict[str, dict | None] = {}
         try:
@@ -229,6 +233,7 @@ def test_index_built_with_auto_remains_readable_with_off(tmp_path, monkeypatch):
     _mode(monkeypatch, "auto")
     catalog = Catalog(settings.catalog_db)
     catalog.scan(modules)
+    ContentStore(settings.content_db).close()
     ctx = AppContext(settings)
     try:
         for row in ctx.catalog.modules():
@@ -263,6 +268,11 @@ def pool_blobs():
     return [wrap_sqliteplus(b"x") for _ in range(2001)]
 
 
+@pytest.fixture(scope="module")
+def distinct_pool_blobs():
+    return [wrap_sqliteplus(f"record {i}".encode()) for i in range(2001)]
+
+
 @pytest.mark.parametrize("backend", ["off", "auto", "required"])
 def test_process_pool_uses_an_independent_backend(monkeypatch, backend, pool_blobs):
     if backend != "off" and not native_crypto.available():
@@ -275,12 +285,52 @@ def test_process_pool_uses_an_independent_backend(monkeypatch, backend, pool_blo
     assert len({report["pid"] for report in reports}) == 2
     for report in reports:
         assert report["policy_mode"] == backend
+        assert report["pool_context"] == "spawn"
+        assert "pool_failures" not in report
     if backend == "off":
         assert all(report["native_ops"] == 0 for report in reports)
         assert all(report["python_ops"] > 0 for report in reports)
     else:
         assert all(report["native_ops"] > 0 for report in reports)
         assert all(report["required_failures"] == 0 for report in reports)
+
+
+def test_process_pool_preserves_order_and_content(monkeypatch, distinct_pool_blobs):
+    _mode(monkeypatch, "off")
+    texts, reports = _parallel_decrypt(distinct_pool_blobs, KEY, workers=2)
+    assert texts == [f"record {i}" for i in range(2001)]
+    assert len(reports) == 2
+    assert all(report["pool_context"] == "spawn" for report in reports)
+
+
+def test_pool_contexts_never_use_fork():
+    import esword4linux.core.indexer as indexer_module
+
+    methods = [context.get_start_method() for context in indexer_module._pool_contexts()]
+    assert "spawn" in methods
+    assert "fork" not in methods
+
+
+def test_spawn_workers_resolve_policy_independently_of_parent_cache(
+    monkeypatch, pool_blobs
+):
+    if not native_crypto.available():
+        pytest.skip("libgcrypt is not available on this machine")
+    monkeypatch.setenv(ENV_VAR, "auto")
+    reset_for_tests()
+    assert backend_report()["policy_mode"] == "auto"
+    monkeypatch.setenv(ENV_VAR, "required")
+    # No reset here: the parent keeps its cached 'auto' resolution, while a
+    # clean spawn worker must resolve the environment's 'required'.
+    assert backend_report()["policy_mode"] == "auto"
+    texts, reports = _parallel_decrypt(pool_blobs, KEY, workers=2)
+    assert len(texts) == len(pool_blobs)
+    assert len(reports) == 2
+    for report in reports:
+        assert report["policy_requested"] == "required"
+        assert report["policy_mode"] == "required"
+        assert report["native_ops"] > 0
+        assert report["required_failures"] == 0
 
 
 def test_pool_failure_recovers_sequentially(monkeypatch, pool_blobs):
@@ -295,24 +345,180 @@ def test_pool_failure_recovers_sequentially(monkeypatch, pool_blobs):
     texts, reports = _parallel_decrypt(pool_blobs, KEY, workers=2)
     assert len(texts) == len(pool_blobs)
     assert len(reports) == 1
-    assert reports[0]["pool_failure"] == "OSError"
+    failures = reports[0]["pool_failure"].split(",")
+    assert failures and all(entry.endswith(":OSError") for entry in failures), failures
+    assert reports[0]["pool_failures"] == failures
+    assert reports[0]["pool_context"] == "sequential"
     assert reports[0]["native_ops"] == 0
     assert reports[0]["python_ops"] > 0
 
 
+def test_pool_failure_on_spawn_records_diagnosis_when_fallback_succeeds(
+    monkeypatch, pool_blobs, caplog
+):
+    import esword4linux.core.indexer as indexer_module
+
+    contexts = indexer_module._pool_contexts()
+    if len(contexts) < 2:
+        pytest.skip("only one clean multiprocessing start method is available")
+    _mode(monkeypatch, "off")
+    real_run = indexer_module._run_pool
+
+    def flaky_run(chunks, key, workers, context):
+        if context.get_start_method() == "spawn":
+            raise OSError("simulated spawn infrastructure failure")
+        return real_run(chunks, key, workers, context)
+
+    monkeypatch.setattr(indexer_module, "_run_pool", flaky_run)
+    with caplog.at_level("WARNING"):
+        texts, reports = _parallel_decrypt(pool_blobs, KEY, workers=2)
+    assert len(texts) == len(pool_blobs)
+    assert len(reports) == 2
+    for report in reports:
+        assert report["pool_context"] == contexts[1].get_start_method()
+        assert report["pool_failures"] == ["spawn:OSError"]
+        assert report["policy_mode"] == "off"
+        assert report["python_ops"] > 0
+    assert "spawn start method failed" in caplog.text
+    assert "simulated spawn infrastructure failure" in caplog.text
+
+
+def test_pool_programming_error_is_not_retried(monkeypatch):
+    import esword4linux.core.indexer as indexer_module
+
+    _mode(monkeypatch, "off")
+    calls: list[str] = []
+    real_run = indexer_module._run_pool
+
+    def counting_run(chunks, key, workers, context):
+        calls.append(context.get_start_method())
+        return real_run(chunks, key, workers, context)
+
+    monkeypatch.setattr(indexer_module, "_decrypt_chunk", raise_programming_error)
+    monkeypatch.setattr(indexer_module, "_run_pool", counting_run)
+    with pytest.raises(TypeError, match="synthetic worker programming error"):
+        _parallel_decrypt([b"x"] * 2001, KEY, workers=2)
+    assert calls == ["spawn"]
+
+
+@pytest.mark.parametrize(
+    ("worker", "expected"),
+    [
+        (raise_os_error_in_child, OSError),
+        (raise_eof_error_in_child, EOFError),
+    ],
+)
+def test_worker_oserror_or_eoferror_is_not_a_pool_failure(
+    monkeypatch, worker, expected
+):
+    import esword4linux.core.indexer as indexer_module
+
+    _mode(monkeypatch, "off")
+    monkeypatch.setenv("ESWORD_TEST_PARENT_PID", str(os.getpid()))
+    calls: list[str] = []
+    real_run = indexer_module._run_pool
+
+    def counting_run(chunks, key, workers, context):
+        calls.append(context.get_start_method())
+        return real_run(chunks, key, workers, context)
+
+    monkeypatch.setattr(indexer_module, "_decrypt_chunk", worker)
+    monkeypatch.setattr(indexer_module, "_run_pool", counting_run)
+    with pytest.raises(expected, match="synthetic worker"):
+        _parallel_decrypt([b"x"] * 2001, KEY, workers=2)
+    assert calls == ["spawn"]
+
+
+@pytest.mark.parametrize(
+    "fault, expected_reason",
+    [("missing", "missing"), ("operation_failed", "operation_failed")],
+)
+def test_required_native_failure_in_spawn_workers_never_uses_python(
+    tmp_path, fault, expected_reason
+):
+    import json
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    site = tmp_path / "sitecustomize.py"
+    site.write_text(
+        "import os\n"
+        "_fault = os.environ.get('ESWORD_TEST_CRYPTO_FAULT')\n"
+        "if _fault:\n"
+        "    from esword4linux.core.esword import native_crypto\n"
+        "    if _fault == 'missing':\n"
+        "        native_crypto.probe = lambda: native_crypto.ProbeResult(\n"
+        "            False, 'missing', None, 'simulated missing backend')\n"
+        "    elif _fault == 'operation_failed':\n"
+        "        native_crypto.probe = lambda: native_crypto.ProbeResult(\n"
+        "            True, 'ready', 'test', '')\n"
+        "        def _fail(_blob, _key):\n"
+        "            raise native_crypto.NativeCryptoOperationError('simulated')\n"
+        "        native_crypto.decrypt_blocks_strict = _fail\n"
+        "    def _forbid_python(*_args, **_kwargs):\n"
+        "        raise AssertionError('required mode called Python decryption')\n"
+        "    native_crypto.decrypt_blocks_python = _forbid_python\n",
+        encoding="utf-8",
+    )
+    script = tmp_path / "probe.py"
+    script.write_text(
+        "import json, os, sys\n"
+        "from pathlib import Path\n"
+        "import esword4linux\n"
+        "from crypto_support import KEY, wrap_sqliteplus\n"
+        "from esword4linux.core.esword.decrypt import CryptoBackendError\n"
+        "from esword4linux.core.indexer import _parallel_decrypt\n"
+        "\n"
+        "def main():\n"
+        "    blob = wrap_sqliteplus(b'pool child payload')\n"
+        "    try:\n"
+        "        _parallel_decrypt([blob] * 2001, KEY, workers=2)\n"
+        "    except CryptoBackendError as exc:\n"
+        "        result = {'error': type(exc).__name__, 'reason': exc.reason,\n"
+        "                  'policy': exc.policy, 'module': esword4linux.__file__}\n"
+        "    else:\n"
+        "        result = {'unexpected_success': True}\n"
+        "    print(json.dumps(result))\n"
+        "\n"
+        "if __name__ == '__main__':\n"
+        "    main()\n",
+        encoding="utf-8",
+    )
+    env = os.environ.copy()
+    env["ESWORD4LINUX_NATIVE_CRYPTO"] = "required"
+    env["ESWORD_TEST_CRYPTO_FAULT"] = fault
+    env["PYTHONPATH"] = os.pathsep.join(
+        [str(tmp_path), str(root / "src"), str(root / "tests")]
+    )
+    result = subprocess.run(
+        [sys.executable, "-B", str(script)],
+        cwd=tmp_path, env=env, text=True, capture_output=True, timeout=120,
+    )
+    assert result.returncode == 0, result.stderr
+    payload = json.loads(result.stdout.strip().splitlines()[-1])
+    assert payload["error"] == "CryptoBackendError"
+    assert payload["reason"] == expected_reason
+    assert payload["policy"] == "required"
+    assert Path(payload["module"]).is_relative_to(root / "src")
+
+
 def test_required_missing_backend_marks_the_index_failed(tmp_path, monkeypatch):
-    path = make_bible(tmp_path / "synth.bblx", count=4)
+    modules = tmp_path / "modules"
+    modules.mkdir()
+    path = make_bible(modules / "synth.bblx", count=4)
     _mode(monkeypatch, "required")
     monkeypatch.setattr(
         native_crypto,
         "probe",
         lambda: native_crypto.ProbeResult(False, "missing", None, "test"),
     )
-    settings = Settings(resources_dir=str(tmp_path), cache_dir=str(tmp_path / "cache"))
+    settings = Settings(resources_dir=str(modules), cache_dir=str(tmp_path / "cache"))
     settings.cache_dir = str(tmp_path / "cache")
     (tmp_path / "cache").mkdir(exist_ok=True)
     catalog = Catalog(settings.catalog_db)
-    catalog.scan(tmp_path)
+    catalog.scan(modules)
     store = ContentStore(settings.content_db)
     indexer = Indexer(catalog, store)
     row = catalog.by_rel_path("synth.bblx")
@@ -353,18 +559,21 @@ def test_required_missing_backend_is_a_controlled_ui_error(tmp_path, monkeypatch
     from esword4linux.i18n import tr
     from esword4linux.ui.library_view import LibraryView
 
-    path = make_dictionary(tmp_path / "synth.dctx")
+    modules = tmp_path / "modules"
+    modules.mkdir()
+    path = make_dictionary(modules / "synth.dctx")
     _mode(monkeypatch, "required")
     monkeypatch.setattr(
         native_crypto,
         "probe",
         lambda: native_crypto.ProbeResult(False, "missing", None, "test"),
     )
-    settings = Settings(resources_dir=str(tmp_path), cache_dir=str(tmp_path / "cache"))
+    settings = Settings(resources_dir=str(modules), cache_dir=str(tmp_path / "cache"))
     settings.cache_dir = str(tmp_path / "cache")
     (tmp_path / "cache").mkdir(exist_ok=True)
     catalog = Catalog(settings.catalog_db)
-    catalog.scan(tmp_path)
+    catalog.scan(modules)
+    ContentStore(settings.content_db).close()
     ctx = AppContext(settings)
     row = ctx.catalog.modules()[0]
     app = QApplication.instance() or QApplication([])

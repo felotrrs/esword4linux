@@ -11,17 +11,27 @@ that has never opened an e-Sword module.
 | Books, references, pairing, Strong | `tests/test_books.py`, `test_matching.py`, `test_refchain.py` |
 | Modules, decryption, text | `test_module.py`, `test_decrypt.py`, `test_text.py`, `test_rich_text.py` |
 | Search engine and index | `test_pipeline.py`, `test_search_filters.py` |
-| UI (offscreen Qt) | `test_ui_layout.py`, `test_main_window.py`, `test_commentary_selector.py`, `test_compare_ui.py` |
+| UI (offscreen Qt) | `test_ui_layout.py`, `test_main_window.py`, `test_commentary_selector.py`, `test_compare_ui.py`, `test_gui_isolation.py` |
+| Isolation (Phase 4C) | `test_isolation_4c.py` (R01–R15, real subprocess/race) |
+| Identity and single library | `test_identity_5b.py` (I01–I20/A), `test_library_db.py` |
+| Profiles and storage (5R) | `test_profiles_v08.py`, `test_cleanup_v08.py`, `test_updates_v08.py`, `test_transition_v08.py` |
 | Packaging, licensing, icons | `test_licensing.py`, `test_about_license.py`, `test_icons.py` |
 | Release CI/security | `test_release_validation.py` (tags, destination, artifacts, workflow permissions) |
 
 ## Hermetic rules
 
-1. **Never touch the user's configuration.** `tests/conftest.py` redirects
-   `SETTINGS_FILE`/`CONFIG_DIR` to a temporary directory for every test. A test
-   that builds a `MainWindow` calls `Settings.save()`; without that redirect it
-   would overwrite `~/.config/esword4linux/settings.json` (including
-   `cache_dir`). Keep the fixture `isolated_user_config` autouse.
+1. **Never touch the user's configuration.** `tests/conftest.py` creates an
+   exclusive TEST session before any `Settings` object. The session root is the
+   test's private `tmp_path` (verified empty and 0700), carries
+   `.esword4linux-test-session` with a random token and a TEST profile marker in
+   its XDG config/cache roots, and exports `ESWORD4LINUX_TEST_ROOT` /
+   `ESWORD4LINUX_TEST_SESSION`. The autouse `isolated_user_config` fixture gives
+   every test its own session and cleans it up with `cleanup_test_session()`.
+   Subprocesses inherit the same environment deliberately; an unrelated
+   process that reuses the paths without the token is rejected. Keep the
+   fixture autouse. Standalone harnesses use `create_test_session()` /
+   `temporary_test_context()` and `session_environ()`; never invent a bare
+   temporary XDG root.
 2. **Synthetic modules only.** Build them in `tmp_path` with `sqlite3` (see
    `_make_bible()` in `test_search_filters.py` and `test_compare_sqlite.py`).
    They are never committed and never written to the user's modules folder.
@@ -58,6 +68,10 @@ def app():
 - **Prefer widget state over pixels.** Assert `isEnabled()`, `currentData()`,
   object names and layout membership. Geometric checks are fine when they are
   *relative* (same line, same order, same width) and not absolute coordinates.
+- **A full-window test must restore process-global Qt/i18n state.** The
+  application font, the active i18n locale and the check-style theme outlive a
+  `MainWindow`. `test_gui_isolation.py` saves/restores them so later widget
+  geometry tests are not affected by theme or label-width changes.
 
 ## What every change needs
 
@@ -67,8 +81,21 @@ def app():
   the enablement, the mutual exclusion and the `SearchFilters` payload.
 - **New UI areas:** the narrow-window behaviour (everything visible, wrapped in
   reading order) and the disabled state.
-- The **full suite** stays green: `make test` (620 passed, 36 skipped without
-  a corpus at the time of writing, 2026-12-11). Of these, 56 are the
+- **New path/profile/TEST behavior:** add a negative test, not only a happy
+  path. Use a real subprocess for session inheritance and a real
+  `multiprocessing` barrier for marker races. `test_isolation_4c.py` is the
+  reference (R01–R15): foreign session reuse, cache confinement, symlinked DB
+  targets, unmarked historical indexes, incompatible ancestor markers, marker
+  creation failure, concurrent ownership, captured environment, explicit
+  contexts and PROD historical compatibility.
+- **New identity/persistence behavior:** use `test_identity_5b.py` and `test_library_db.py` as the reference. Cover rename/move/alias, path reuse/name swap/ambiguity, selective hashes,
+  transactional replacement, interruption/recovery, sidecars and captured HOME. Never
+  certify a legacy index as verified without evidence; never use a global ID
+  offset for orphans.
+- The **full suite** stays green: at the time of writing (2026-12-14),
+  `803 passed, 36 skipped, 12 warnings` without a corpus. The warnings are the
+  pre-existing multiprocessing `fork()` `DeprecationWarning`s in the crypto
+  tests; they remain pending classification. Of the passes, 56 are the
   remediation regression tests for reference navigation, module-cache
   recovery, session restore, early image rejection, semantic reference
   validation, navigation atomicity and HTML tokenisation; the PR5 tests add

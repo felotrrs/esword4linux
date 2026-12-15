@@ -11,6 +11,9 @@ __pycache__/
 *.db-wal
 *.db-shm
 
+# Local DEV profile registry created by run.sh (real user data)
+.esword4linux/
+
 # Local settings and generated reports
 *.local.json
 reports/

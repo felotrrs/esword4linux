@@ -21,6 +21,7 @@ sys.path.insert(0, str(ROOT / "src"))
 from esword4linux.config import Settings  # noqa: E402
 from esword4linux.core.catalog import KIND_LABELS, Catalog  # noqa: E402
 from esword4linux.core.indexer import Indexer  # noqa: E402
+from esword4linux.core.library import LibraryDB  # noqa: E402
 from esword4linux.core.search import SearchEngine  # noqa: E402
 from esword4linux.core.store import ContentStore  # noqa: E402
 
@@ -59,8 +60,9 @@ def main() -> int:
     print(f"Modules: {resources}")
     print(f"Cache:   {settings.cache_dir}")
 
-    catalog = Catalog(settings.catalog_db)
-    store = ContentStore(settings.content_db)
+    library = LibraryDB(settings.library_db, create=True)
+    catalog = Catalog(library)
+    store = ContentStore(library)
 
     t0 = time.time()
     if args.force_scan or catalog.is_empty():

@@ -6,21 +6,27 @@ phase timings and counters as JSON.  It is not used by the application and is
 disabled unless the owner invokes it explicitly.  It never records module
 text, keys or private content.
 
-Recommended use with a copied profile and cache:
+Recommended use with an exclusive TEST session and a copied cache:
 
-    mkdir -p /tmp/esw-config-copy
-    cp -a ~/.config/esword4linux /tmp/esw-config-copy/esword4linux
-    cp -a ~/.cache/esword4linux /tmp/esw-cache-copy
-    XDG_CONFIG_HOME=/tmp/esw-config-copy \
-    XDG_CACHE_HOME=/tmp/esw-cache-copy \
+    SESSION=/tmp/esw-session
+    mkdir -m 700 "$SESSION"
+    eval "$(.venv/bin/python tools/test_session.py \
+      --root "$SESSION" --adopt-existing)"
+    mkdir -p "$XDG_CONFIG_HOME/esword4linux-test" \
+      "$XDG_CACHE_HOME/esword4linux-test"
+    cp -a ~/.config/esword4linux/settings.json \
+      "$XDG_CONFIG_HOME/esword4linux-test/settings.json"
+    cp -a ~/.cache/esword4linux/. "$XDG_CACHE_HOME/esword4linux-test/"
+    # Edit the copied settings.json so cache_dir points at the copied cache.
     .venv/bin/python tools/startup_diagnose.py \
-      --cache-dir /tmp/esw-cache-copy --out /tmp/esw-startup.json
+      --cache-dir "$XDG_CACHE_HOME/esword4linux-test" \
+      --out /tmp/esw-startup.json
 
-Run it several times, alternating cold/warm cache copies, and share only the
-JSON.  ``--cache-dir`` is required and must point at a copied cache; the tool
-refuses the real profile/cache unless they are copied first.  The normal
-application path still runs, and the window is closed through the safe worker
-shutdown before the report is written.
+The tool requires the TEST session and refuses a cache outside its authorized
+root or the real PROD cache. Run it several times, alternating cold/warm cache
+copies, and share only the JSON. The normal application path still runs, and
+the window is closed through the safe worker shutdown before the report is
+written.
 """
 
 from __future__ import annotations
@@ -60,26 +66,39 @@ def main() -> int:
 
     reply: dict = {"phases": {}, "counters": {}}
     t = time.perf_counter()
-    import esword4linux.config as config
-    from esword4linux.config import Settings
+    from esword4linux.config import ConfigError, Settings, current_context
 
-    real_config = (Path.home() / ".config" / "esword4linux" / "settings.json")
-    if config.SETTINGS_FILE.resolve() == real_config.resolve():
-        reply["error"] = (
-            "refusing the real profile; copy it and set XDG_CONFIG_HOME "
-            "to the copied parent"
-        )
+    def fail(message: str) -> int:
+        reply["error"] = message
         args.out.write_text(json.dumps(reply, indent=2) + "\n", encoding="utf-8")
         print(json.dumps(reply, indent=2))
         return 2
+
+    try:
+        context = current_context()
+    except ConfigError as exc:
+        return fail(str(exc))
+    if context.profile != "test":
+        return fail(
+            "startup_diagnose requires an exclusive TEST session; use "
+            "tools/test_session.py and export its environment"
+        )
+    if context.session_root is None:
+        return fail("startup_diagnose requires a TEST session root")
     real_cache = (Path.home() / ".cache" / "esword4linux").resolve()
     cache_arg = args.cache_dir.expanduser().resolve()
+    session_root = Path(context.session_root).resolve()
+    if cache_arg != session_root and session_root not in cache_arg.parents:
+        return fail(
+            "the cache directory must be inside the TEST session root "
+            f"{session_root}"
+        )
     if cache_arg == real_cache or real_cache in cache_arg.parents:
-        reply["error"] = "refusing the real cache; use a copied cache directory"
-        args.out.write_text(json.dumps(reply, indent=2) + "\n", encoding="utf-8")
-        print(json.dumps(reply, indent=2))
-        return 2
-    settings = Settings.load()
+        return fail("refusing the real cache; use a copied cache directory")
+    try:
+        settings = Settings.load()
+    except ConfigError as exc:
+        return fail(str(exc))
     settings.cache_dir = str(cache_arg)
     if args.resources_dir is not None:
         settings.resources_dir = str(args.resources_dir)

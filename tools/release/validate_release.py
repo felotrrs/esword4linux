@@ -14,6 +14,7 @@ import argparse
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -128,6 +129,11 @@ def _read_version(source_root: Path) -> str:
 
 
 def _changelog_field(source_root: Path, field: str) -> str:
+    if shutil.which("dpkg-parsechangelog") is None:
+        raise ValidationError(
+            "missing prerequisite dpkg-parsechangelog: reading debian/changelog "
+            "needs the dpkg-dev tools (Debian/Ubuntu)"
+        )
     result = subprocess.run(
         ["dpkg-parsechangelog", "-l", str(source_root / "debian/changelog"),
          "-S", field],

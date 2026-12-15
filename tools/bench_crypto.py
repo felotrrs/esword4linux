@@ -267,9 +267,9 @@ def _functional(repeats: int) -> dict:
         cache = work / "cache"
         settings = Settings(resources_dir=str(modules), cache_dir=str(cache))
         cache.mkdir(parents=True, exist_ok=True)
-        catalog = Catalog(settings.catalog_db)
+        catalog = Catalog(settings.library_db)
         catalog.scan(modules)
-        store = ContentStore(settings.content_db)
+        store = ContentStore(settings.library_db)
         indexer = Indexer(catalog, store)
         row = catalog.by_rel_path(encrypted.name)
         out["index_encrypted_reference"] = _measure(

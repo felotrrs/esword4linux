@@ -81,7 +81,7 @@ extension, and never modifies a single byte of your library.
 
 ## Requirements
 
-The reference environment for v0.7.0 is:
+The reference environment for v0.8.0 is:
 
 - **Ubuntu 24.04 LTS (noble), amd64** — verified by installing from the
   Launchpad PPA (see *Installation*). Lubuntu 24.04 was tested in a virtual
@@ -91,11 +91,11 @@ The reference environment for v0.7.0 is:
 - **Python 3.12.3**
 - A graphical desktop session. This guide was verified on X11; the PySide6
   package includes a Wayland plugin, but Wayland was not verified.
-- **Internet access the first time** you run `./run.sh` or `make install`, so
-  Python dependencies can be downloaded from PyPI. After the virtual
-  environment is ready, normal launches work offline.
+- **Internet access the first time** you run `make install`, so Python
+  dependencies can be downloaded from PyPI. After the virtual environment is
+  ready, normal launches work offline; `run.sh` never updates it.
 
-The project declares Python 3.10 or newer. The reference environment for v0.7.0
+The project declares Python 3.10 or newer. The reference environment for v0.8.0
 is Ubuntu 24.04 / Linux Mint 22.x; Ubuntu 26.04 and Arch-based distributions
 are **community-tested**, not officially validated, and other releases and
 architectures were not verified. Test counts in the installation guide are
@@ -151,7 +151,7 @@ PPA page: <https://launchpad.net/~felotrrs/+archive/ubuntu/esword4linux>
 - This is a **public third-party Launchpad PPA**, not an official Ubuntu
   repository. Ubuntu does not review or support its packages.
 - The verified target is **Ubuntu 24.04 LTS (noble) on amd64**. The latest
-  published PPA package remains `0.6.0-1`; the `0.7.0-1` binary upload requires
+  published PPA package remains `0.7.0-1`; the `0.8.0-1` candidate requires
   separate authorization and is not implied by the source/tag release. Lubuntu
   24.04 was tested in a virtual machine with the 0.6.0 package: the
   installation through APT worked and several Bible, dictionary and commentary
@@ -165,7 +165,7 @@ PPA page: <https://launchpad.net/~felotrrs/+archive/ubuntu/esword4linux>
   sudo apt upgrade
   ```
 
-  `apt` keeps `~/.config/esword4linux/` and `~/.cache/esword4linux/` intact.
+  `apt` keeps `~/.esword4linux/` (profiles and `library.db`) intact.
 
 To remove it:
 
@@ -176,12 +176,12 @@ sudo add-apt-repository --remove ppa:felotrrs/esword4linux
 
 ### Native Debian package (Ubuntu 24.04 / Linux Mint 22.x)
 
-The v0.7.0 source/tag is published, but binary distribution is a separate,
+The v0.8.0 candidate can be built from this tree; binary distribution is a separate,
 explicitly authorized step. Build the package locally from this tag:
 
 ```bash
 packaging/build-deb.sh
-sudo apt install ./dist/deb/esword4linux_0.7.0-1_amd64.deb
+sudo apt install ./dist/deb/esword4linux_0.8.0-1_amd64.deb
 esword4linux
 ```
 
@@ -211,40 +211,36 @@ directly acceptable in the Debian/Ubuntu main archives.
 ```bash
 git clone https://github.com/felotrrs/esword4linux.git
 cd esword4linux
+make install
 ./run.sh
 ```
 
-The first `./run.sh` creates `.venv`, installs PySide6-Essentials and PyYAML
-from PyPI, and opens the application. This first step needs Internet access.
-Later launches use the existing environment and work offline.
-
-For development, `make install` creates the same virtual environment and also
-installs the `dev` extra (`pytest`):
-
-```bash
-make install
-make run
-```
+`make install` creates `.venv`, installs PySide6-Essentials, PyYAML and the
+`dev` extra (`pytest`) from PyPI, and needs Internet access. Later launches use
+the existing environment and work offline. `run.sh` never creates or updates
+the environment: if it is missing or incomplete, it prints the exact
+`make install` / `make deps` command and exits.
 
 ### From a source ZIP/TAR archive
 
-Download the v0.7.0 source archive from GitHub:
+Download the v0.8.0 source archive from GitHub:
 
-- [esword4linux v0.7.0 tar.gz](https://github.com/felotrrs/esword4linux/archive/refs/tags/v0.7.0.tar.gz)
-- [esword4linux v0.7.0 zip](https://github.com/felotrrs/esword4linux/archive/refs/tags/v0.7.0.zip)
+- [esword4linux v0.8.0 tar.gz](https://github.com/felotrrs/esword4linux/archive/refs/tags/v0.8.0.tar.gz)
+- [esword4linux v0.8.0 zip](https://github.com/felotrrs/esword4linux/archive/refs/tags/v0.8.0.zip)
 
 Extract it with your file manager, or from a terminal:
 
 ```bash
-curl -L -o esword4linux-v0.7.0.tar.gz \
-  https://github.com/felotrrs/esword4linux/archive/refs/tags/v0.7.0.tar.gz
-tar -xzf esword4linux-v0.7.0.tar.gz
+curl -L -o esword4linux-v0.8.0.tar.gz \
+  https://github.com/felotrrs/esword4linux/archive/refs/tags/v0.8.0.tar.gz
+tar -xzf esword4linux-v0.8.0.tar.gz
 cd esword4linux-0.7.0
+make install
 ./run.sh
 ```
 
 For the ZIP archive, replace the download and extraction commands with
-`curl -L -o esword4linux-v0.7.0.zip ...` and `unzip esword4linux-v0.7.0.zip`.
+`curl -L -o esword4linux-v0.8.0.zip ...` and `unzip esword4linux-v0.8.0.zip`.
 The command-line examples use `curl`, `tar` and `unzip`; a file manager works
 too.
 
@@ -271,17 +267,18 @@ make run
 
 ### Desktop launcher
 
-After `./run.sh` or `make install` has created the virtual environment, run:
+After `make install` has created the virtual environment, run:
 
 ```bash
 make desktop
 ```
 
-This installs `~/.local/share/applications/esword4linux.desktop` and the
-application icons under `~/.local/share/icons/hicolor/`. The launcher uses the
-`run.sh` script in the **current checkout location**; if you move or delete the
-checkout, the menu entry stops working. Run `make desktop` again from the new
-location to repair it.
+This installs `~/.local/share/applications/esword4linux-dev.desktop` (a DEV
+entry with its own name and ID, so it does not collide with the installed
+package) and the application icons under `~/.local/share/icons/hicolor/`. The
+launcher uses the `run.sh` script in the **current checkout location**; if you
+move or delete the checkout, the menu entry stops working. Run `make desktop`
+again from the new location to repair it.
 
 The menu entry may take a moment to appear, or may require logging out and back
 in.
@@ -307,29 +304,28 @@ A source checkout has no system-wide installer and no `make uninstall` target.
 2. If you ran `make desktop`, remove the launcher and icons:
 
    ```bash
-   rm -f ~/.local/share/applications/esword4linux.desktop
+   rm -f ~/.local/share/applications/esword4linux-dev.desktop
    rm -f ~/.local/share/icons/hicolor/*/apps/esword4linux.png
    gtk-update-icon-cache -f -t ~/.local/share/icons/hicolor 2>/dev/null || true
    update-desktop-database ~/.local/share/applications 2>/dev/null || true
    ```
 
-Your settings and search cache are **preserved** by default:
+Your DEV profile and `library.db` are **preserved** by default:
 
-- `~/.config/esword4linux/` (preferences)
-- `~/.cache/esword4linux/` (catalog and search index)
+- `<repo>/.esword4linux/` (registry, configuration and database)
 
 Remove them manually only if you want a completely clean uninstall:
 
 ```bash
-rm -rf ~/.config/esword4linux ~/.cache/esword4linux
+rm -rf <repo>/.esword4linux
 ```
 
 Your e-Sword modules folder is never modified by esword4linux. Delete it only
 if you want to remove your own modules.
 
-`make clean` removes only `.venv`, `.pytest_cache` and the repository `.cache`;
-it does **not** remove the XDG configuration/cache or the desktop launcher and
-icons.
+`make clean` removes only `.pytest_cache` and Python bytecode; it does **not**
+remove `.venv`, the profile registries, the modules folder or the desktop
+launcher and icons.
 
 ## Reading vs. indexing
 
@@ -354,12 +350,12 @@ No module is indexed or decrypted automatically at startup.
 
 ## Distribution status
 
-v0.7.0 is distributed as Git source and as the GitHub tag archives. A native
+The v0.8.0 candidate is prepared from this Git tree; the GitHub tag archives and native
 Debian package for Ubuntu 24.04 / Linux Mint 22.x (amd64) can be built and
-validated locally from this tag; binary publication through the
+validated locally from this tree; binary publication through the
 [`ppa:felotrrs/esword4linux`](https://launchpad.net/~felotrrs/+archive/ubuntu/esword4linux)
 Launchpad PPA remains a separate step requiring explicit authorization (the
-PPA currently carries `0.6.0-1`). No AppImage, Flatpak or Snap package is
+PPA currently carries `0.7.0-1`). No AppImage, Flatpak or Snap package is
 provided yet. See
 [`docs/INSTALL.md`](docs/INSTALL.md#distribution-status-and-validation-matrix)
 for what was actually validated.
@@ -369,12 +365,17 @@ for what was actually validated.
 | What | Where |
 |---|---|
 | Modules | Your own folder, read-only |
-| Settings | `~/.config/esword4linux/settings.json` |
-| Catalog | `~/.cache/esword4linux/catalog.db` |
-| Search index | `~/.cache/esword4linux/content.db` |
+| Profile registry | `~/.esword4linux/profiles.json` (PROD) |
+| Profile configuration | `~/.esword4linux/profiles/<profile>/config.json` (PROD) |
+| Library database | `~/.esword4linux/profiles/<profile>/library.db` (PROD, default) |
+| Update history | `~/.esword4linux/profiles/<profile>/updates.json` (PROD) |
 
-The catalog and the search index are regenerable. Deleting the cache is safe;
-your modules are never touched.
+The source checkout uses the DEV profile under `<repo>/.esword4linux/`.
+`library.db` may instead be stored next to the modules or in another folder;
+the configuration and update history always remain in the fixed registry.
+TEST runs inside an exclusive temporary session. Old XDG settings and caches
+from 0.5–0.7 are detected and preserved during the transition; they are not
+deleted automatically.
 
 ## Supported module families
 

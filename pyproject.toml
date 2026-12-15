@@ -51,7 +51,7 @@ where = ["src"]
 [tool.setuptools.package-data]
 "esword4linux.i18n" = ["*.json"]
 "esword4linux.core" = ["*.yaml"]
-"esword4linux" = ["assets/*.png", "assets/*.webp", "assets/*.jpeg"]
+"esword4linux" = ["assets/*.png", "assets/*.webp", "assets/*.jpeg", "updates/*.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

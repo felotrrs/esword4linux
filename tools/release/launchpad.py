@@ -9,9 +9,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import shutil
+import subprocess
 import sys
 import time
-import subprocess
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -182,8 +183,22 @@ def expected_signer() -> str:
     return f"{API_ROOT}/~{EXPECTED_OWNER}"
 
 
+def dpkg_available(*programs: str) -> bool:
+    """Whether the Debian tools this module needs are installed.
+
+    Release validation runs on Debian/Ubuntu (and on CI images); on other
+    distributions the tools are simply absent, which is a prerequisite
+    problem to report, not a validation result.
+    """
+    return all(shutil.which(name) for name in (programs or ("dpkg",)))
+
+
 def deb_version_compare(candidate: str, existing: str) -> bool:
     """True when candidate is strictly newer than existing (dpkg semantics)."""
+    if not dpkg_available("dpkg"):
+        raise LaunchpadError(
+            "missing prerequisite dpkg: Debian version comparison needs dpkg"
+        )
     result = subprocess.run(
         ["dpkg", "--compare-versions", candidate, "gt", existing],
         stdout=subprocess.DEVNULL,

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import string
+import sys
 import traceback
 from pathlib import Path
 
@@ -18,7 +19,7 @@ from PySide6.QtWidgets import (
 )
 
 from .. import __version__, i18n
-from ..config import asset
+from ..config import SettingsError, asset
 from ..core.books import Reference
 from ..core.reflinks import parse_any_reference
 from ..core.catalog import KIND_ORDER, Catalog
@@ -100,8 +101,15 @@ class MainWindow(QMainWindow):
         QTimer.singleShot(200, self._bootstrap)
 
     # ── UI ───────────────────────────────────────────────────────────────
+    def _window_title(self) -> str:
+        title = tr("app.title")
+        if self.settings.profile != "prod":
+            name = self.settings.profile_name
+            title = f"{title} DEV" + (f" — {name}" if name else "")
+        return title
+
     def _build_ui(self) -> None:
-        self.setWindowTitle(tr("app.title"))
+        self.setWindowTitle(self._window_title())
         self.setWindowIcon(QIcon(str(asset("esword4linux.png"))))
         self.resize(1400, 900)
 
@@ -549,13 +557,13 @@ class MainWindow(QMainWindow):
             tr("sidebar.hide" if visible else "sidebar.show") + "  (Ctrl+B)"
         )
         self.settings.sidebar_visible = visible
-        self.settings.save()
+        self._persist_settings()
         if hasattr(self, "act_sidebar"):
             self.act_sidebar.setChecked(visible)
 
     def _toggle_show_unclassified(self, checked: bool) -> None:
         self.settings.show_unclassified = checked
-        self.settings.save()
+        self._persist_settings()
         self.sidebar.refresh()
 
     # ── resources ────────────────────────────────────────────────────────
@@ -806,6 +814,20 @@ class MainWindow(QMainWindow):
                   self.tabs.count() - 1)
         self.tabs.setCurrentIndex(idx)
 
+    def _persist_settings(self) -> bool:
+        """Save state without letting a stale/second instance kill the UI.
+
+        The settings file itself is protected by ``Settings.save()`` (lock and
+        digest); this wrapper only keeps a refused write from escaping a Qt
+        slot or ``closeEvent``. The previous file is left intact.
+        """
+        try:
+            self.settings.save()
+            return True
+        except SettingsError as exc:
+            print(f"esword4linux: settings were not saved: {exc}", file=sys.stderr)
+            return False
+
     def _save_state(self) -> None:
         self.settings.window_geometry = base64.b64encode(
             bytes(self.saveGeometry())
@@ -814,7 +836,7 @@ class MainWindow(QMainWindow):
         current = self._current_workspace()
         if current is not None and current in self._workspaces:
             self.settings.workspace_active = self._workspaces.index(current)
-        self.settings.save()
+        self._persist_settings()
 
     def closeEvent(self, event) -> None:  # noqa: N802
         self._closing = True
@@ -864,7 +886,7 @@ class MainWindow(QMainWindow):
 
     def _set_theme(self, theme: str) -> None:
         self.settings.theme = theme
-        self.settings.save()
+        self._persist_settings()
         set_check_style_theme(theme)
         p = palette(theme)
         self.tabs.setTabIcon(0, search_icon(p.muted))
@@ -907,12 +929,12 @@ class MainWindow(QMainWindow):
 
     def _set_locale(self, code: str) -> None:
         self.settings.locale = code
-        self.settings.save()
+        self._persist_settings()
         i18n.set_locale(code)
         self._retranslate_ui()
 
     def _retranslate_ui(self) -> None:
-        self.setWindowTitle(tr("app.title"))
+        self.setWindowTitle(self._window_title())
         self.menuBar().clear()
         self._build_menus()
         self.sidebar.retranslate()
@@ -954,7 +976,7 @@ class MainWindow(QMainWindow):
             )
             return
         self.settings.resources_dir = folder
-        self.settings.save()
+        self._persist_settings()
         self._start_scan()
 
     def _start_scan(self) -> None:
@@ -969,7 +991,7 @@ class MainWindow(QMainWindow):
         self.progress.setRange(0, 0)
 
         def task(progress):
-            cat = Catalog(self.settings.catalog_db)
+            cat = Catalog(self.settings.library_db)
             try:
                 return cat.scan(path, progress=progress)
             finally:
@@ -1000,6 +1022,8 @@ class MainWindow(QMainWindow):
             f"{tr('status.modules', n=total)} · {result.added} new · "
             f"{result.updated} updated · {result.seconds:.1f}s", 8000
         )
+        if not getattr(result, "complete", True):
+            self.statusBar().showMessage(tr("status.scan_incomplete"), 12000)
         if total == 0:
             QMessageBox.warning(
                 self, tr("first_run.title"), tr("first_run.no_modules")
@@ -1057,7 +1081,7 @@ class MainWindow(QMainWindow):
         pending = [m for m in encrypted if m["index_status"] != "ready"]
         if not pending:
             self.settings.encrypted_ready = True
-            self.settings.save()
+            self._persist_settings()
             return
         if not force and self.settings.encrypted_ready:
             return
@@ -1100,8 +1124,8 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(f"{tr('status.indexing')} {label}")
 
         def task(progress):
-            cat = Catalog(self.settings.catalog_db)
-            store = ContentStore(self.settings.content_db)
+            cat = Catalog(self.settings.library_db)
+            store = ContentStore(self.settings.library_db)
             try:
                 indexer = Indexer(cat, store)
                 return fn(indexer, progress)
@@ -1141,7 +1165,7 @@ class MainWindow(QMainWindow):
                      if m["encrypted"] and m["kind"] != "unknown"]
         if encrypted and all(m["index_status"] == "ready" for m in encrypted):
             self.settings.encrypted_ready = True
-            self.settings.save()
+            self._persist_settings()
 
         then = result.get("then")
         if callable(then):

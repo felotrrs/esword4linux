@@ -27,6 +27,7 @@ from PySide6.QtWidgets import QApplication
 from esword4linux.config import Settings
 from esword4linux.core.catalog import Catalog
 from esword4linux.core.context import AppContext
+from esword4linux.core.store import ContentStore
 from esword4linux.i18n import tr
 from esword4linux.ui.library_view import LibraryView
 from esword4linux.ui.main_window import MainWindow
@@ -126,6 +127,7 @@ def _ctx(tmp_path):
     catalog = Catalog(settings.catalog_db)
     catalog.scan(modules)
     catalog.close()
+    ContentStore(settings.content_db).close()
     return AppContext(settings)
 
 
@@ -249,6 +251,7 @@ def test_restored_dictionary_is_interactive(tmp_path):
     catalog = Catalog(settings.catalog_db)
     catalog.scan(modules)
     catalog.close()
+    ContentStore(settings.content_db).close()
 
     first = MainWindow(AppContext(settings))
     _app().processEvents()

@@ -1,0 +1,8 @@
+{
+  "format": 1,
+  "app": "esword4linux",
+  "environment": "prod",
+  "origin": "deb",
+  "package": "esword4linux",
+  "version": "0.8.0-1"
+}

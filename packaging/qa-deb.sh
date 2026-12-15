@@ -41,24 +41,56 @@ RUNTIME="$WORK/root/opt/esword4linux"
 [ -x "$LAUNCHER" ] || { echo "missing launcher" >&2; exit 1; }
 [ -d "$RUNTIME" ] || { echo "missing private runtime" >&2; exit 1; }
 
-mkdir -p "$WORK/home" "$WORK/config/esword4linux" "$WORK/cache" "$WORK/modules"
+mkdir -p "$WORK/home" "$WORK/modules"
 if [ -n "$MODULES" ]; then
     MODULES="$(cd "$MODULES" && pwd)"
 else
     MODULES="$WORK/modules"
 fi
 
-cat > "$WORK/config/esword4linux/settings.json" <<EOF
-{"resources_dir": "$MODULES", "cache_dir": "$WORK/cache/esword4linux", "locale": "en"}
-EOF
+# Exclusive TEST session: the application validates the session token and
+# confines every write to this root. The module folder remains read-only.
+SESSION="$WORK/test-session"
+TOKEN="$(python3 -c 'import secrets; print(secrets.token_hex(16))')"
+mkdir -m 700 "$SESSION"
+printf '%s\n' "$TOKEN" > "$SESSION/.esword4linux-test-session"
+printf 'test\n' > "$SESSION/.esword4linux-profile"
+chmod 600 "$SESSION/.esword4linux-test-session" "$SESSION/.esword4linux-profile"
+mkdir -m 700 "$SESSION/config" "$SESSION/cache"
+printf 'test\n' > "$SESSION/config/.esword4linux-profile"
+printf 'test\n' > "$SESSION/cache/.esword4linux-profile"
+chmod 600 "$SESSION/config/.esword4linux-profile" "$SESSION/cache/.esword4linux-profile"
+mkdir -p "$SESSION/config/esword4linux-test" "$SESSION/cache/esword4linux-test"
 
 BEFORE="$(find "$MODULES" -type f -printf '%P %s %T@\n' 2>/dev/null | sort | sha256sum)"
 
 export HOME="$WORK/home"
-export XDG_CONFIG_HOME="$WORK/config"
-export XDG_CACHE_HOME="$WORK/cache"
+export XDG_CONFIG_HOME="$SESSION/config"
+export XDG_CACHE_HOME="$SESSION/cache"
 export ESWORD4LINUX_ROOT="$RUNTIME"
+export ESWORD4LINUX_PROFILE=test
+export ESWORD4LINUX_TEST_ROOT="$SESSION"
+export ESWORD4LINUX_TEST_SESSION="$TOKEN"
 export QT_DEBUG_PLUGINS=1
+
+# Create the TEST profile with the packaged code, exactly as the application
+# would after the first-run dialog. No persistent profile is touched.
+PYTHONPATH="$RUNTIME/app:$RUNTIME/python" /usr/bin/python3 -B - "$SESSION" "$MODULES" <<'PY'
+import sys
+from pathlib import Path
+from esword4linux.core.profiles import ProfileRegistry
+from esword4linux.core.runtime import RuntimeEnvironment
+from esword4linux.core.updates import mark_notes_seen
+session, modules = Path(sys.argv[1]), sys.argv[2]
+env = RuntimeEnvironment(
+    kind="test", registry_root=session / ".esword4linux",
+    home=Path.home(), xdg_config_home=session / "config",
+    xdg_data_home=session / "data", xdg_cache_home=session / "cache",
+)
+registry = ProfileRegistry(env).load()
+profile = registry.create(name="qa-test", modules_dir=modules)
+mark_notes_seen(profile, "0.8.0")
+PY
 
 run_x11() {
     if [ -z "${DISPLAY:-}" ]; then
@@ -132,12 +164,13 @@ run_x11
 run_wayland
 
 echo "==> User data and module folder checks"
-[ -f "$WORK/cache/esword4linux/catalog.db" ] || {
-    echo "FAIL: catalog was not created in XDG_CACHE_HOME"; exit 1;
+PROFILE_DB="$(find "$SESSION/.esword4linux/profiles" -name library.db -print -quit 2>/dev/null || true)"
+[ -n "$PROFILE_DB" ] && [ -f "$PROFILE_DB" ] || {
+    echo "FAIL: TEST profile library.db was not created"; exit 1;
 }
 AFTER="$(find "$MODULES" -type f -printf '%P %s %T@\n' 2>/dev/null | sort | sha256sum)"
 [ "$BEFORE" = "$AFTER" ] || { echo "FAIL: modules folder changed"; exit 1; }
-echo "modules folder unchanged; XDG cache created"
+echo "modules folder unchanged; TEST profile library.db created"
 
 echo
 echo "QA observations (never infer more than this):"

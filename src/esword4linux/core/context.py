@@ -1,4 +1,4 @@
-"""Shared application context (catalog, index, open modules)."""
+"""Shared application context (one library database and open modules)."""
 
 from __future__ import annotations
 
@@ -8,8 +8,9 @@ from pathlib import Path
 from .catalog import Catalog
 from .esword.module import EswordModule
 from .indexer import Indexer
-from .search import SearchEngine
+from .library import LibraryDB
 from .refresolver import RefResolver
+from .search import SearchEngine
 from .store import ContentStore
 from .strong import StrongIndex
 
@@ -17,10 +18,13 @@ from .strong import StrongIndex
 class AppContext:
     MAX_OPEN_MODULES = 12
 
-    def __init__(self, settings):
+    def __init__(self, settings, *, preflight: bool = True):
         self.settings = settings
-        self.catalog = Catalog(settings.catalog_db)
-        self.store = ContentStore(settings.content_db)
+        self.library = LibraryDB(
+            settings.library_db, create=preflight
+        )
+        self.catalog = Catalog(self.library)
+        self.store = ContentStore(self.library)
         self.indexer = Indexer(self.catalog, self.store)
         self.search = SearchEngine(self.catalog, self.store)
         self.strong = StrongIndex(self)
@@ -56,6 +60,7 @@ class AppContext:
         self._open.clear()
         self.catalog.close()
         self.store.close()
+        self.library.close()
 
     # ── convenience ──────────────────────────────────────────────────────
     def bibles(self) -> list[dict]:
@@ -65,4 +70,4 @@ class AppContext:
         return self.catalog.modules(kind="commentary")
 
     def settings_path(self) -> Path:
-        return Path(self.settings.catalog_db).parent
+        return Path(self.library.path).parent

@@ -412,14 +412,23 @@ class Sidebar(QWidget):
 
     def _module_item(self, mod: dict, label: str | None = None) -> QTreeWidgetItem:
         status = mod["index_status"]
+        availability = mod.get("availability", "available")
         glyph = STATUS_GLYPH.get(status, "○")
+        if availability == "missing":
+            glyph = "⚠"
+        elif availability in ("unreadable", "permission_denied", "mount_unavailable"):
+            glyph = "!"
+        elif availability == "unknown":
+            glyph = "?"
         lock = " 🔒" if mod["encrypted"] else ""
         text = label or f"{glyph} {mod['title']}{lock}"
         item = QTreeWidgetItem([text])
         item.setData(0, Qt.UserRole, mod["id"])
         item.setToolTip(0, self._tooltip(mod))
         p = palette(self.settings.theme)
-        if status == "ready":
+        if availability != "available":
+            item.setForeground(0, QColor(p.muted))
+        elif status == "ready":
             item.setForeground(0, QColor(p.success))
         elif status == "failed":
             item.setForeground(0, QColor(p.error))
@@ -427,10 +436,21 @@ class Sidebar(QWidget):
 
     @staticmethod
     def _tooltip(mod: dict) -> str:
+        availability = mod.get("availability", "available")
+        extra = ""
+        if availability != "available":
+            key = {
+                "missing": "sidebar.availability_missing",
+                "unreadable": "sidebar.availability_unreadable",
+                "permission_denied": "sidebar.availability_unreadable",
+                "mount_unavailable": "sidebar.availability_unknown",
+            }.get(availability, "sidebar.availability_unknown")
+            extra = "\n" + tr(key)
         return (
             f"{mod['title']}\n{mod['rel_path']}\n"
             f"{mod['entries']} {tr('lib.entries').lower()} · {mod['size'] / 1e6:.1f} MB\n"
             f"{tr('sidebar.tooltip_status', status=mod['index_status'])}"
+            f"{extra}"
         )
 
     # ── text filter ──────────────────────────────────────────────────────

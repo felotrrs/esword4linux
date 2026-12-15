@@ -303,7 +303,7 @@ def main() -> int:
         print(f"Folder not found: {root}")
         return 1
 
-    catalog = Catalog(settings.catalog_db)
+    catalog = Catalog(settings.library_db, create=False)
     print(f"Analyzing {root} …")
     entries = collect(root)
     enrich(entries, catalog)

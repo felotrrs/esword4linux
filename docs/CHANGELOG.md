@@ -1,5 +1,64 @@
 # Changelog
 
+## 0.8.0 — 2026-12-14
+
+- Replaced the coordinated `catalog.db`/`content.db` pair with one
+  `library.db` per profile. Catalog state, pages, FTS and the indexed revision
+  are committed in one SQLite transaction; pair IDs, generations and the
+  cache-state/installation JSON markers were removed.
+- Added automatic local profiles with UUID identity: PROD in
+  `~/.esword4linux`, DEV in `<repo>/.esword4linux`, TEST in an exclusive
+  temporary session. Profile creation uses the Linux user name; advanced
+  storage options keep `library.db` in the profile, next to the modules or in
+  another folder.
+- Added provenance-based environment detection. An installation marker
+  identifies the Debian/portable PROD runtime; a source checkout or venv is
+  DEV; ambiguous provenance blocks persistent writes and shows a diagnostic.
+- Added the 0.5–0.7 transition wizard. It detects known XDG settings/caches,
+  preserves preferences and workspaces, imports compatible catalog metadata
+  and regenerates indexes with the normal engine. Old data is preserved until
+  the user explicitly removes it.
+- Added **Manage storage**, an inventory-based cleanup that only offers
+  reconstructible indexes for deletion; old configuration, backups and unknown
+  files remain protected. No recursive deletion or symlink following.
+- Added offline bilingual **What's New** notes and a small per-profile
+  `updates.json` log. Notes are packaged with the application and never execute
+  remote content or scripts.
+- Preserved the useful identity work from Phase 5B: stable module UIDs,
+  selective hashing, path aliases, explicit availability and individual
+  reindexing. The unpublished 5B pair/migration machinery was archived, not
+  kept as a parallel implementation.
+- Preserved the Phase 4C TEST session contract and the atomic settings writes;
+  `make clean` still does not remove profiles, databases or modules.
+- Hardened the v0.8.0 transition before production validation: cleanup stays
+  disabled until the effective `library.db` is validated with all required
+  indexes ready; legacy indexes are verified by schema, owner, identity, open
+  handles and grouped SQLite sidecars before deletion; historical SQLite is
+  read with read-only connections (including committed WAL frames); preferences
+  can be migrated without a catalog and the catalog can be rebuilt from the
+  modules; cleanup reports trash/permanent/failed bytes separately.
+- Restored editable-install metadata to 0.8.0 in the existing development
+  `.venv` without changing dependencies.
+- Hardened validation and cleanup: legitimately non-indexable modules are
+  reported without blocking validation, ready rows require coherent pages and
+  revisions, cleanup revalidates authorization/identity/sidecars/open handles
+  immediately before deletion and protects data under `/proc` limits, and a
+  fresh scan deduplicates symlinked aliases before inserting module rows.
+- Encrypted-Bible indexing now starts decryption workers from a clean
+  interpreter (`spawn`, with `forkserver` as a clean fallback; `fork` is
+  excluded so workers cannot inherit a parent's cached crypto policy). Only
+  pool infrastructure failures try the next start method or the sequential
+  fallback; worker crypto/programming errors propagate unchanged, and worker
+  reports retain `pool_context` and `pool_failures` so a successful fallback
+  keeps the earlier diagnosis.
+  Adapted from PR #7 by @danielmusician (Daniel Bearden).
+- Worker-originated `OSError`/`EOFError` are tagged as worker failures rather
+  than pool infrastructure failures, so they propagate immediately instead of
+  retrying another start method or being hidden by a sequential fallback.
+- Release validation now reports a missing `dpkg` or `dpkg-parsechangelog`
+  prerequisite explicitly, and the release tests skip only the tests that
+  need the missing Debian tool instead of skipping all of them.
+
 ## 0.7.0 — 2026-12-11
 
 ### Highlights

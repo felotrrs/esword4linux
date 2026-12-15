@@ -13,49 +13,8 @@ import sqlite3
 import time
 from pathlib import Path
 
-SCHEMA = """
-CREATE TABLE IF NOT EXISTS page (
-    id        INTEGER PRIMARY KEY,
-    module_id INTEGER NOT NULL,
-    kind      TEXT NOT NULL,
-    ref       TEXT NOT NULL,
-    title     TEXT,
-    body      TEXT,
-    book      INTEGER,
-    chapter   INTEGER,
-    verse     INTEGER,
-    ord       INTEGER
-);
-CREATE UNIQUE INDEX IF NOT EXISTS idx_page_unique ON page(module_id, ref);
-CREATE INDEX IF NOT EXISTS idx_page_module ON page(module_id);
-CREATE INDEX IF NOT EXISTS idx_page_loc ON page(book, chapter, verse);
+from .library import LibraryDB, SchemaVersionError
 
-CREATE VIRTUAL TABLE IF NOT EXISTS page_fts USING fts5(
-    body, title,
-    content='page',
-    content_rowid='id',
-    tokenize="unicode61 remove_diacritics 2"
-);
-
-CREATE TRIGGER IF NOT EXISTS page_ai AFTER INSERT ON page BEGIN
-  INSERT INTO page_fts(rowid, body, title) VALUES (new.id, new.body, new.title);
-END;
-CREATE TRIGGER IF NOT EXISTS page_ad AFTER DELETE ON page BEGIN
-  INSERT INTO page_fts(page_fts, rowid, body, title)
-    VALUES ('delete', old.id, old.body, old.title);
-END;
-CREATE TRIGGER IF NOT EXISTS page_au AFTER UPDATE ON page BEGIN
-  INSERT INTO page_fts(page_fts, rowid, body, title)
-    VALUES ('delete', old.id, old.body, old.title);
-  INSERT INTO page_fts(rowid, body, title) VALUES (new.id, new.body, new.title);
-END;
-
-CREATE TABLE IF NOT EXISTS index_meta (
-    module_id INTEGER PRIMARY KEY,
-    pages     INTEGER DEFAULT 0,
-    built_at  REAL
-);
-"""
 
 _TOKEN = re.compile(r"[^\W_]+", re.UNICODE)
 
@@ -171,30 +130,39 @@ def regex_hit(pattern, row: dict) -> bool:
 
 
 class ContentStore:
-    def __init__(self, db_path: str | Path):
-        self.db_path = Path(db_path)
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        self.conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
-        self.conn.row_factory = sqlite3.Row
-        self.conn.execute("PRAGMA journal_mode=WAL")
-        self.conn.execute("PRAGMA synchronous=NORMAL")
-        self.conn.executescript(SCHEMA)
-        self.conn.commit()
+    def __init__(self, db: LibraryDB | str | Path, *, create: bool = True):
+        if isinstance(db, LibraryDB):
+            self.library = db
+            self._owns = False
+        else:
+            self.library = LibraryDB(db, create=create)
+            self._owns = True
+        self.db_path = self.library.path
+        self.conn = self.library.conn
+
+    def attach(self, library: LibraryDB) -> None:
+        """Share a LibraryDB (used by Indexer for one atomic transaction)."""
+        self.library = library
+        self.conn = library.conn
+        self.db_path = library.path
+        self._owns = False
 
     def close(self) -> None:
-        try:
-            self.conn.close()
-        except Exception:
-            pass
+        if self._owns:
+            self.library.close()
 
     # ── writing ──────────────────────────────────────────────────────────
     def delete_module(self, module_id: int) -> None:
-        self.conn.execute("DELETE FROM page WHERE module_id=?", (module_id,))
-        self.conn.execute("DELETE FROM index_meta WHERE module_id=?", (module_id,))
-        self.conn.commit()
+        with self.library.transaction():
+            self.conn.execute("DELETE FROM page WHERE module_id=?", (module_id,))
+            self.conn.execute(
+                "UPDATE module SET pages=0, index_status='pending', "
+                "index_error=NULL, index_verified=0, index_revision_hash=NULL, "
+                "indexed_at=NULL WHERE id=?",
+                (module_id,),
+            )
 
-    def add_pages(self, module_id: int, kind: str, pages: list[dict]) -> int:
-        """pages: dicts with ref,title,body,book,chapter,verse,ord."""
+    def _insert_pages(self, module_id: int, kind: str, pages: list[dict]) -> int:
         rows = [
             (module_id, kind, p["ref"], p.get("title") or "", p.get("body") or "",
              p.get("book"), p.get("chapter"), p.get("verse"), p.get("ord") or 0)
@@ -205,13 +173,63 @@ class ContentStore:
             "(module_id, kind, ref, title, body, book, chapter, verse, ord) "
             "VALUES (?,?,?,?,?,?,?,?,?)", rows,
         )
+        return int(self.conn.execute(
+            "SELECT COUNT(*) FROM page WHERE module_id=?", (module_id,)
+        ).fetchone()[0])
+
+    def _write_module_index(
+        self,
+        module_id: int,
+        pages: int,
+        *,
+        revision_hash: str | None = None,
+        status: str = "ready",
+    ) -> None:
         self.conn.execute(
-            "INSERT INTO index_meta(module_id, pages, built_at) VALUES(?,?,?) "
-            "ON CONFLICT(module_id) DO UPDATE SET pages=excluded.pages, built_at=excluded.built_at",
-            (module_id, len(rows), time.time()),
+            "UPDATE module SET pages=?, index_status=?, index_error=NULL, "
+            "index_verified=1, index_revision_hash=?, indexed_at=? WHERE id=?",
+            (pages, status, revision_hash, time.time(), module_id),
         )
-        self.conn.commit()
-        return len(rows)
+
+    def add_pages(self, module_id: int, kind: str, pages: list[dict],
+                  **meta) -> int:
+        """Insert/replace a module's pages; returns the real page count."""
+        with self.library.transaction():
+            actual = self._insert_pages(module_id, kind, pages)
+            self.conn.execute(
+                "UPDATE module SET pages=? WHERE id=?", (actual, module_id)
+            )
+            return actual
+
+    def replace_module(
+        self,
+        module_id: int,
+        kind: str,
+        pages: list[dict],
+        *,
+        module_uid: str | None = None,
+        revision_hash: str | None = None,
+        rel_path_snapshot: str | None = None,
+        title_snapshot: str | None = None,
+    ) -> int:
+        """Atomically replace pages, FTS and the module's index metadata.
+
+        The previous rows remain until COMMIT.  Nested calls join the caller's
+        transaction, which is what ``Indexer`` uses to include catalog state.
+        """
+        with self.library.transaction():
+            self.conn.execute("DELETE FROM page WHERE module_id=?", (module_id,))
+            actual = self._insert_pages(module_id, kind, pages)
+            self._write_module_index(
+                module_id, actual, revision_hash=revision_hash, status="ready"
+            )
+            return actual
+
+    def verify_fts(self) -> None:
+        """Raise sqlite3.DatabaseError if the FTS5 index is inconsistent."""
+        self.conn.execute(
+            "INSERT INTO page_fts(page_fts) VALUES('integrity-check')"
+        )
 
     # ── querying ─────────────────────────────────────────────────────────
     def search(self, query: str, module_ids: list[int], limit: int = 200,

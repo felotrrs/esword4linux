@@ -10,16 +10,36 @@ are decrypted in parallel with a process pool.
 
 from __future__ import annotations
 
+import functools
+import logging
 import math
+import multiprocessing
 import os
 import time
 from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures.process import BrokenProcessPool
 from pathlib import Path
 
 from .catalog import KIND_ORDER, Catalog
 from .esword.module import EswordModule
+from .identity import FileChangedDuringRead, FileSnapshot, new_uid, sha256_file
 from .store import ContentStore
 from .text import to_plain
+
+_LOG = logging.getLogger(__name__)
+
+#: Start methods that create workers from a clean interpreter. ``fork`` is
+#: deliberately excluded: the child inherits the parent's already-resolved
+#: crypto policy (``crypto_policy._after_fork`` keeps the cached value) and
+#: native process state, so it cannot guarantee that a ``required`` worker
+#: resolves the policy and backend independently. ``forkserver`` is clean
+#: (its server is started with spawn and preloads no application modules) and
+#: remains available as a fallback.
+_POOL_START_METHODS = ("spawn", "forkserver")
+#: Only failures of the pool infrastructure trigger another start method or
+#: the sequential fallback. Worker errors (including CryptoBackendError and
+#: programming errors) must propagate unchanged.
+_POOL_INFRASTRUCTURE_ERRORS = (BrokenProcessPool, OSError, EOFError)
 
 
 # ── decryption worker (module level: must be picklable) ──────────────────
@@ -50,14 +70,56 @@ def _decrypt_chunk(args: tuple[list[bytes], str]) -> tuple[list[str], dict]:
     return out, backend_report()
 
 
+def _pool_contexts() -> list[multiprocessing.context.BaseContext]:
+    """Start methods to try, in order, from a clean worker interpreter."""
+    methods = multiprocessing.get_all_start_methods()
+    return [
+        multiprocessing.get_context(name)
+        for name in _POOL_START_METHODS
+        if name in methods
+    ]
+
+
+class _WorkerError(Exception):
+    """Mark an exception raised by the worker job, not by the pool itself."""
+
+    def __init__(self, error: BaseException):
+        self.error = error
+        super().__init__(f"{type(error).__name__}: {error}")
+
+    def __reduce__(self):
+        return (type(self), (self.error,))
+
+
+def _run_worker(fn, args):
+    """Run one worker job and tag its own exceptions for the parent."""
+    try:
+        return fn(args)
+    except Exception as exc:
+        raise _WorkerError(exc) from exc
+
+
+def _run_pool(chunks: list, key: str, workers: int, context) -> list:
+    """Decrypt the chunks in a process pool using one start method."""
+    worker = functools.partial(_run_worker, _decrypt_chunk)
+    with ProcessPoolExecutor(
+        max_workers=min(workers, len(chunks)), mp_context=context
+    ) as ex:
+        return list(ex.map(worker, [(c, key) for c in chunks]))
+
+
 def _parallel_decrypt(
     blobs: list, key: str, workers: int | None = None
 ) -> tuple[list[str], list[dict]]:
     """Decrypt blobs in parallel preserving order.
 
-    Returns ``(texts, worker_reports)``.  A pool infrastructure failure retries
-    sequentially; a `CryptoBackendError` is propagated immediately so
-    ``required`` cannot hide a missing/failed native backend behind a retry.
+    Returns ``(texts, worker_reports)``.  Workers are started from a clean
+    interpreter (``spawn`` first, ``forkserver`` as a clean fallback) so each
+    one resolves the crypto policy and native backend on its own.  Only a pool
+    infrastructure failure moves to the next start method; if none works the
+    work is done sequentially and the failure is recorded in the report.
+    ``CryptoBackendError`` and programming errors propagate immediately, so a
+    failed worker is never retried or hidden behind the Python backend.
     """
     from .esword.decrypt import CryptoBackendError
 
@@ -69,21 +131,43 @@ def _parallel_decrypt(
         return texts, [report]
     size = math.ceil(len(blobs) / workers)
     chunks = [blobs[i:i + size] for i in range(0, len(blobs), size)]
-    try:
-        with ProcessPoolExecutor(max_workers=min(workers, len(chunks))) as ex:
-            results = list(ex.map(_decrypt_chunk, [(c, key) for c in chunks]))
-    except CryptoBackendError:
-        raise
-    except Exception as exc:
-        # Pool creation/communication failure: one sequential run, with the
-        # pool failure recorded for diagnosis.  This is not a crypto fallback.
-        texts, report = _decrypt_chunk((blobs, key))
-        report = dict(report)
-        report["pool_failure"] = type(exc).__name__
-        return texts, [report]
-    texts = [text for chunk, _report in results for text in chunk]
-    reports = [report for _chunk, report in results]
-    return texts, reports
+    failures: list[str] = []
+    for context in _pool_contexts():
+        method = context.get_start_method()
+        try:
+            results = _run_pool(chunks, key, workers, context)
+        except _WorkerError as exc:
+            raise exc.error
+        except CryptoBackendError:
+            raise
+        except _POOL_INFRASTRUCTURE_ERRORS as exc:
+            failure = f"{method}:{type(exc).__name__}"
+            failures.append(failure)
+            _LOG.warning(
+                "parallel decryption with the %s start method failed (%s); "
+                "trying the next start method", method, exc,
+            )
+            continue
+        texts = [text for chunk, _report in results for text in chunk]
+        reports = []
+        for _chunk, report in results:
+            report = dict(report)
+            report["pool_context"] = method
+            if failures:
+                report["pool_failures"] = list(failures)
+            reports.append(report)
+        return texts, reports
+    # No start method could run the pool: one sequential run, recorded.
+    texts, report = _decrypt_chunk((blobs, key))
+    report = dict(report)
+    report["pool_context"] = "sequential"
+    report["pool_failures"] = list(failures)
+    report["pool_failure"] = ",".join(failures) or "unavailable"
+    _LOG.warning(
+        "parallel decryption unavailable (%s); decrypted sequentially",
+        report["pool_failure"],
+    )
+    return texts, [report]
 
 
 def _page_dict(page, plain: str | None = None, hint: str = "", codepages=None) -> dict:
@@ -102,18 +186,28 @@ class Indexer:
     def __init__(self, catalog: Catalog, store: ContentStore):
         self.catalog = catalog
         self.store = store
+        # A shared LibraryDB is required for the catalog + pages transaction.
+        # Tests and tools that built both facades from the same path are
+        # attached to the catalog's connection here.
+        if self.store.library is not self.catalog.library:
+            self.store.attach(self.catalog.library)
         #: Backend evidence for the last encrypted-Bible pool run.  It holds
         #: only counters/PIDs, never text, keys or module paths.
         self.last_decrypt_report: dict | None = None
 
     # ── one module ───────────────────────────────────────────────────────
     def index_module(self, module: dict, progress=None) -> int:
+        with self.catalog.library.writer_lock():
+            return self._index_module_locked(module, progress)
+
+    def _index_module_locked(self, module: dict, progress=None) -> int:
         module_id = module["id"]
         path = Path(module["path"])
         self.last_decrypt_report = None
         self.catalog.set_status(module_id, "indexing")
         started = time.time()
         try:
+            snapshot = FileSnapshot.capture(path)
             with EswordModule(path) as mod:
                 if mod.kind == "unknown":
                     self.catalog.set_status(module_id, "skipped", "no content type")
@@ -122,16 +216,38 @@ class Indexer:
                     pages = self._bible_pages_parallel(mod, progress)
                 else:
                     pages = self._pages_sequential(mod, progress)
+                kind = mod_kind_of(module)
 
-            self.store.delete_module(module_id)
-            n = self.store.add_pages(module_id, mod_kind_of(module), pages)
-            self.catalog.set_status(module_id, "ready", None, entries=n)
+            # Detect a file changed during extraction/hash before replacing
+            # the previous index.
+            revision = sha256_file(path, snapshot)
+            snapshot.assert_unchanged(path)
+            uid = module.get("uid") or new_uid()
+            with self.catalog.library.transaction():
+                n = self.store.replace_module(
+                    module_id,
+                    kind,
+                    pages,
+                    module_uid=uid,
+                    revision_hash=revision,
+                    rel_path_snapshot=module.get("rel_path"),
+                    title_snapshot=module.get("title"),
+                )
+                self.catalog.set_status(
+                    module_id, "ready", None, entries=n,
+                    revision_hash=revision, availability="available",
+                )
             if mod.warnings:
                 self.catalog.set_meta(
                     f"warnings:{module_id}",
                     f"{len(mod.warnings)} records skipped: {mod.warnings[0]}",
                 )
             return n
+        except FileChangedDuringRead as exc:
+            self.catalog.set_status(
+                module_id, "stale", f"module changed during indexing: {exc}"
+            )
+            return 0
         except Exception as exc:  # noqa: BLE001 — reported in the UI
             self.catalog.set_status(module_id, "failed", str(exc)[:400])
             return 0
