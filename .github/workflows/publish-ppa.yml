@@ -146,13 +146,18 @@ jobs:
         run: |
           set -euo pipefail
           cd "$SOURCE_ROOT"
-          .venv/bin/python qa/generate.py --output qa/modules
+          QA_MODULES="$SOURCE_ROOT/qa/modules"
+          QA_CACHE="$RUNNER_TEMP/qa-cache"
+          .venv/bin/python qa/generate.py --output "$QA_MODULES"
           .venv/bin/python qa/audit.py \
-            --modules qa/modules --label ci \
+            --modules "$QA_MODULES" --label ci \
             --out "$RUNNER_TEMP/qa-core.json"
-          QT_QPA_PLATFORM=offscreen \
+          XDG_CONFIG_HOME="$RUNNER_TEMP/qa-ui-config" \
+            XDG_CACHE_HOME="$RUNNER_TEMP/qa-ui-cache-home" \
+            QT_QPA_PLATFORM=offscreen \
             .venv/bin/python qa/ui_audit.py \
-            --modules qa/modules --out "$RUNNER_TEMP/qa-ui.json"
+            --modules "$QA_MODULES" --cache "$QA_CACHE" --label ci \
+            --out "$RUNNER_TEMP/qa-ui.json"
 
       - name: Build wheelhouse and source package
         env:
