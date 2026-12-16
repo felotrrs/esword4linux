@@ -333,12 +333,12 @@ format_specific_notes:
     reuses_staging_from: "the same /opt/esword4linux-style staging layout produced for the .deb — do not build an independent staging tree from scratch"
 
 verified:
-  date: "2026-12-11"
+  date: "2026-12-15"
   host: "Linux Mint 22.3 (Ubuntu 24.04/noble base), amd64, glibc 2.39"
   python: "3.12.3"
   pyside6: "6.12.0"
   qt: "6.12.0"
-  deb_version: "0.8.0-2"
+  deb_version: "0.8.0-3"
   elf_objects_checked: 36
   unresolved_libraries: 0
   distro_qt_dependency: false

@@ -57,13 +57,18 @@ def test_runtime_source_checkout_is_dev(tmp_path, monkeypatch):
     assert env.default_profile_name.endswith("-dev")
 
 
-def test_runtime_install_marker_is_prod(tmp_path):
+def test_runtime_install_marker_is_prod(tmp_path, monkeypatch):
     root = tmp_path / "runtime"
     root.mkdir()
     (root / "install.json").write_text(json.dumps({
         "format": 1, "app": "esword4linux", "environment": "prod",
-        "origin": "deb", "version": "0.8.0-2",
+        "origin": "deb", "version": "0.8.0-3",
     }))
+    monkeypatch.setattr(runtime.config, "_source_checkout", lambda: None)
+    monkeypatch.setattr(
+        runtime, "_package_file",
+        lambda: root / "app" / "esword4linux" / "core" / "runtime.py",
+    )
     env = detect_environment({
         "HOME": str(tmp_path / "home"),
         "ESWORD4LINUX_ROOT": str(root),

@@ -163,7 +163,7 @@ Página del PPA: <https://launchpad.net/~felotrrs/+archive/ubuntu/esword4linux>
   oficial de Ubuntu. Ubuntu no revisa ni da soporte a sus paquetes.
 - El objetivo verificado es **Ubuntu 24.04 LTS (noble) en amd64**. El paquete
   publicado más reciente del PPA sigue siendo `0.6.0-1`; la subida binaria de
-  `0.8.0-2` requiere autorización separada y no está implícita en la
+  `0.8.0-3` requiere autorización separada y no está implícita en la
   publicación del código/tag. Lubuntu 24.04 se probó en una máquina virtual con
   el paquete 0.6.0: la instalación con APT funcionó y varios módulos de biblia,
   diccionario y comentario cargaron correctamente.
@@ -194,7 +194,7 @@ desde este tag:
 
 ```bash
 packaging/build-deb.sh
-sudo apt install ./dist/deb/esword4linux_0.8.0-2_amd64.deb
+sudo apt install ./dist/deb/esword4linux_0.8.0-3_amd64.deb
 esword4linux
 ```
 

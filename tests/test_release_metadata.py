@@ -22,18 +22,18 @@ def test_install_marker_matches_package_version():
     assert marker["app"] == "esword4linux"
     assert marker["environment"] == "prod"
     assert marker["origin"] == "deb"
-    assert marker["version"] == "0.8.0-2"
+    assert marker["version"] == "0.8.0-3"
 
 
 def test_manifest_matches_version():
     manifest = yaml.safe_load((ROOT / "packaging" / "runtime-manifest.yaml").read_text())
     assert manifest["app_version"] == __version__
-    assert manifest["verified"]["deb_version"] == "0.8.0-2"
+    assert manifest["verified"]["deb_version"] == "0.8.0-3"
 
 
 def test_debian_changelog_starts_with_080():
     first = (ROOT / "debian" / "changelog").read_text().splitlines()[0]
-    assert first.startswith("esword4linux (0.8.0-2)")
+    assert first.startswith("esword4linux (0.8.0-3)")
 
 
 def test_make_clean_never_targets_profiles_or_library_db():

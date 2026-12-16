@@ -58,6 +58,14 @@
   references still block validation and cleanup authorization. Debian
   revision 0.8.0-2 packages this correction while the application version
   remains 0.8.0.
+- Fixed DEV/PROD isolation on hosts that also have the installed package: a
+  source checkout or editable venv remains DEV and never adopts the host
+  `install.json` marker. The marker applies only to the matching installed
+  runtime; contradictory environment requests and unverified provenance block
+  writes with a diagnostic, while valid TEST sessions remain isolated. Debian
+  revision 0.8.0-3 packages this correction while the application version
+  remains 0.8.0.
+
 - Worker-originated `OSError`/`EOFError` are tagged as worker failures rather
   than pool infrastructure failures, so they propagate immediately instead of
   retrying another start method or being hidden by a sequential fallback.

@@ -668,6 +668,11 @@ def selected_profile(environ: Mapping[str, str] | None = None) -> str:
                 "refusing PROD from a non-installed runtime "
                 f"({origin}); use dev or test"
             )
+        if profile == "dev" and origin == ORIGIN_INSTALLED:
+            raise ConfigError(
+                "refusing DEV from an installed runtime "
+                f"({origin}); use prod or test"
+            )
         return profile
     if origin == ORIGIN_INSTALLED:
         return "prod"
@@ -685,6 +690,11 @@ def context_for(
     if name == "prod" and origin != ORIGIN_INSTALLED:
         raise ConfigError(
             "refusing a PROD context from a non-installed runtime "
+            f"({origin})"
+        )
+    if name == "dev" and origin == ORIGIN_INSTALLED:
+        raise ConfigError(
+            "refusing a DEV context from an installed runtime "
             f"({origin})"
         )
     if name == "test":

@@ -26,6 +26,12 @@ VALID = (PROD, DEV, TEST, AMBIGUOUS)
 INSTALL_MARKER = "install.json"
 MARKER_APP = "esword4linux"
 MARKER_FORMAT = 1
+# Debian/portable runtime contract: the launcher sets ESWORD4LINUX_ROOT and the
+# installed package lives under <root>/app.  The system marker belongs only to
+# the canonical Debian runtime root; it is never evidence about an arbitrary
+# source checkout or another runtime on the same host.
+SYSTEM_RUNTIME_ROOT = Path("/opt/esword4linux")
+SYSTEM_MARKER_ROOT = Path("/usr/share/esword4linux")
 
 
 class RuntimeError_(RuntimeError):
@@ -90,13 +96,54 @@ def linux_user_name() -> str:
             return f"user-{os.getuid()}"
 
 
-def _marker_candidates(values: Mapping[str, str]) -> list[Path]:
-    roots: list[Path] = []
+def _package_file() -> Path:
+    return Path(__file__).resolve()
+
+
+def _is_under(path: Path, root: Path) -> bool:
+    try:
+        path.relative_to(root)
+    except ValueError:
+        return False
+    return True
+
+
+def _installed_runtime_root(values: Mapping[str, str]) -> Path | None:
+    """Return the declared runtime root only when this package belongs to it.
+
+    The launcher exports ESWORD4LINUX_ROOT.  A source checkout that merely
+    inherits that variable is not an installed runtime, and an arbitrary root
+    without the package under <root>/app is not this runtime's marker either.
+    """
     raw = values.get(config.RUNTIME_ROOT_ENV)
-    if raw:
-        roots.append(Path(raw).expanduser())
-    roots.append(Path("/usr/share/esword4linux"))
-    return [root / INSTALL_MARKER for root in roots]
+    if raw is None or not raw.strip():
+        return None
+    root = Path(raw).expanduser()
+    if not root.is_absolute():
+        raise RuntimeError_(
+            f"{config.RUNTIME_ROOT_ENV} must be absolute: {raw!r}"
+        )
+    root = root.resolve(strict=False)
+    app = (root / "app").resolve(strict=False)
+    here = _package_file()
+    if _is_under(here, app):
+        return root
+    return None
+
+
+def _marker_candidates(values: Mapping[str, str]) -> list[Path]:
+    root = _installed_runtime_root(values)
+    if root is None:
+        return []
+    candidates: list[Path] = []
+    if root == SYSTEM_RUNTIME_ROOT.resolve(strict=False):
+        candidates.append(SYSTEM_MARKER_ROOT.resolve(strict=False) / INSTALL_MARKER)
+    candidates.append(root / INSTALL_MARKER)
+    unique: list[Path] = []
+    for candidate in candidates:
+        if candidate not in unique:
+            unique.append(candidate)
+    return unique
 
 
 def read_install_marker(path: str | Path) -> dict | None:
@@ -167,8 +214,30 @@ def _environment(
     )
 
 
+def _explicit_selection(values: Mapping[str, str]) -> tuple[str, str]:
+    environment = str(values.get("ESWORD4LINUX_ENVIRONMENT") or "").strip().lower()
+    profile = str(values.get(config.PROFILE_ENV) or "").strip().lower()
+    if environment and profile and environment != profile:
+        return "", (
+            "conflicting environment selectors: ESWORD4LINUX_ENVIRONMENT="
+            f"{environment!r} and {config.PROFILE_ENV}={profile!r}"
+        )
+    explicit = environment or profile
+    if explicit and explicit not in (PROD, DEV, TEST):
+        return "", (
+            f"invalid profile selector {explicit!r}; expected prod, dev, test"
+        )
+    return explicit, ""
+
+
 def detect_environment(values: Mapping[str, str] | None = None) -> RuntimeEnvironment:
-    """Classify the running application without creating any directory."""
+    """Classify the running application without creating any directory.
+
+    Source/editable code is DEV even when a PROD marker exists on the same
+    host.  An installation marker is consulted only for the installed runtime
+    whose ``<root>/app`` actually contains the imported package.  Contradictory
+    or unverified combinations are read-only ``ambiguous`` environments.
+    """
     values = os.environ if values is None else values
     home = Path(values.get("HOME") or "~").expanduser()
     if not home.is_absolute():
@@ -177,11 +246,16 @@ def detect_environment(values: Mapping[str, str] | None = None) -> RuntimeEnviro
     xdg_data = _xdg("XDG_DATA_HOME", home / ".local" / "share", values)
     xdg_cache = _xdg("XDG_CACHE_HOME", home / ".cache", values)
 
-    explicit = (
-        values.get("ESWORD4LINUX_ENVIRONMENT")
-        or values.get(config.PROFILE_ENV)
-        or ""
-    ).strip().lower()
+    def ambiguous(reason: str, source: str = "ambiguous") -> RuntimeEnvironment:
+        return _environment(
+            AMBIGUOUS, home / ".esword4linux", home=home,
+            xdg_config=xdg_config, xdg_data=xdg_data, xdg_cache=xdg_cache,
+            source=source, reason=reason, writable=False,
+        )
+
+    explicit, selector_error = _explicit_selection(values)
+    if selector_error:
+        return ambiguous(selector_error)
 
     # TEST is a validated temporary session, never a persistent profile.
     if explicit == TEST:
@@ -195,55 +269,73 @@ def detect_environment(values: Mapping[str, str] | None = None) -> RuntimeEnviro
             xdg_cache=xdg_cache, source="test", reason="exclusive test session",
         )
 
-    marker = find_install_marker(values)
-    if marker is not None:
+    source_root = _source_root()
+    if source_root is not None:
+        if explicit in ("", DEV):
+            return _environment(
+                DEV, source_root / ".esword4linux", home=home,
+                xdg_config=xdg_config, xdg_data=xdg_data,
+                xdg_cache=xdg_cache, source="source",
+                reason=f"source checkout {source_root}",
+            )
+        return ambiguous(
+            f"source checkout {source_root} cannot select {explicit.upper()}",
+            source="source",
+        )
+
+    installed_root = _installed_runtime_root(values)
+    if installed_root is not None:
+        marker = find_install_marker(values)
+        if marker is None:
+            return ambiguous(
+                f"installed runtime {installed_root} has no verified "
+                f"installation marker {installed_root / INSTALL_MARKER}",
+                source="installed",
+            )
         path, data = marker
         kind = str(data["environment"])
+        if kind not in (PROD, DEV):
+            return ambiguous(
+                f"installation marker {path} declares unknown environment "
+                f"{kind!r}",
+                source="installed",
+            )
+        if explicit and explicit != kind:
+            return ambiguous(
+                f"requested {explicit.upper()} contradicts {kind.upper()} "
+                f"installation marker {path}",
+                source=str(data.get("origin") or "installed"),
+            )
         registry = home / ".esword4linux" if kind == PROD else _dev_registry(
             home, values
         )
         return _environment(
-            kind, registry, home=home, xdg_config=xdg_config, xdg_data=xdg_data,
-            xdg_cache=xdg_cache, source=str(data.get("origin") or "installed"),
-            marker=path, reason=f"installation marker {path}",
-        )
-
-    source_root = _source_root()
-    if source_root is not None:
-        return _environment(
-            DEV, source_root / ".esword4linux", home=home,
-            xdg_config=xdg_config, xdg_data=xdg_data, xdg_cache=xdg_cache,
-            source="source", reason=f"source checkout {source_root}",
+            kind, registry, home=home, xdg_config=xdg_config,
+            xdg_data=xdg_data, xdg_cache=xdg_cache,
+            source=str(data.get("origin") or "installed"),
+            marker=path,
+            reason=f"installation marker {path} for runtime {installed_root}",
         )
 
     if sys.prefix != sys.base_prefix and _package_under(Path(sys.prefix)):
-        return _environment(
-            DEV, _dev_registry(home, values), home=home,
-            xdg_config=xdg_config, xdg_data=xdg_data, xdg_cache=xdg_cache,
-            source="venv", reason=f"virtual environment {sys.prefix}",
-        )
-
-    if explicit == DEV:
-        return _environment(
-            DEV, _dev_registry(home, values), home=home,
-            xdg_config=xdg_config, xdg_data=xdg_data, xdg_cache=xdg_cache,
-            source="explicit", reason="explicit DEV environment",
-        )
-    if explicit == PROD:
-        return _environment(
-            AMBIGUOUS, home / ".esword4linux", home=home,
-            xdg_config=xdg_config, xdg_data=xdg_data, xdg_cache=xdg_cache,
-            source="ambiguous", reason="PROD requested without installation marker",
-            writable=False,
+        if explicit in ("", DEV):
+            return _environment(
+                DEV, _dev_registry(home, values), home=home,
+                xdg_config=xdg_config, xdg_data=xdg_data,
+                xdg_cache=xdg_cache, source="venv",
+                reason=f"virtual environment {sys.prefix}",
+            )
+        return ambiguous(
+            f"virtual environment {sys.prefix} cannot select "
+            f"{explicit.upper()}",
+            source="venv",
         )
 
     origin = config.runtime_origin()
-    return _environment(
-        AMBIGUOUS, home / ".esword4linux", home=home,
-        xdg_config=xdg_config, xdg_data=xdg_data, xdg_cache=xdg_cache,
-        source=origin, reason=f"unverified runtime origin: {origin}",
-        writable=False,
-    )
+    reason = f"unverified runtime origin: {origin}"
+    if explicit:
+        reason += f"; requested {explicit.upper()}"
+    return ambiguous(reason, source=origin)
 
 
 def _dev_registry(home: Path, values: Mapping[str, str]) -> Path:

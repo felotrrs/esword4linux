@@ -1,3 +1,15 @@
+esword4linux (0.8.0-3) noble; urgency=medium
+
+  * Fixed environment isolation: a source checkout, editable install or
+    virtual environment resolves DEV even when the Debian PROD marker exists
+    on the same host. The installation marker applies only to the matching
+    installed runtime; contradictory DEV/PROD requests and unverified
+    provenance stay read-only ambiguous with a diagnostic. Valid TEST
+    sessions remain isolated. Added coexistence regression tests. Application
+    version remains 0.8.0.
+
+ -- Felipe <felotrrs@gmail.com>  Tue, 15 Dec 2026 20:00:00 -0600
+
 esword4linux (0.8.0-2) noble; urgency=medium
 
   * Fixed transition validation for hidden exact duplicates: valid
