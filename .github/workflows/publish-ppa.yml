@@ -117,39 +117,41 @@ jobs:
       - name: Install test environment
         run: |
           set -euo pipefail
-          python3 -m venv "$RUNNER_TEMP/venv"
-          "$RUNNER_TEMP/venv/bin/python" -m pip install --upgrade pip
           cd "$SOURCE_ROOT"
-          "$RUNNER_TEMP/venv/bin/python" -m pip install -e ".[dev]"
+          python3 -m venv .venv
+          .venv/bin/python -m pip install --upgrade pip
+          .venv/bin/python -m pip install -e ".[dev]"
 
       - name: Prepare pinned wheelhouse
         run: |
           set -euo pipefail
           cd "$SOURCE_ROOT"
-          "$RUNNER_TEMP/venv/bin/python" -m pip download \
+          .venv/bin/python -m pip download \
             --disable-pip-version-check --no-deps --only-binary=:all: \
             --require-hashes --dest .build/wheelhouse \
+            -r packaging/runtime-requirements.txt
+          .venv/bin/python -m pip install --no-index --find-links .build/wheelhouse \
             -r packaging/runtime-requirements.txt
 
       - name: Compile and run tests
         run: |
           set -euo pipefail
           cd "$SOURCE_ROOT"
-          "$RUNNER_TEMP/venv/bin/python" -m compileall -q src tools tests
-          "$RUNNER_TEMP/venv/bin/python" -m pytest -q
+          .venv/bin/python -m compileall -q src tools tests
+          .venv/bin/python -m pytest -q
           ESWORD4LINUX_NATIVE_CRYPTO=required \
-            "$RUNNER_TEMP/venv/bin/python" -m pytest -q
+            .venv/bin/python -m pytest -q
 
       - name: Run adversarial QA
         run: |
           set -euo pipefail
           cd "$SOURCE_ROOT"
-          "$RUNNER_TEMP/venv/bin/python" qa/generate.py --output qa/modules
-          "$RUNNER_TEMP/venv/bin/python" qa/audit.py \
+          .venv/bin/python qa/generate.py --output qa/modules
+          .venv/bin/python qa/audit.py \
             --modules qa/modules --label ci \
             --out "$RUNNER_TEMP/qa-core.json"
           QT_QPA_PLATFORM=offscreen \
-            "$RUNNER_TEMP/venv/bin/python" qa/ui_audit.py \
+            .venv/bin/python qa/ui_audit.py \
             --modules qa/modules --out "$RUNNER_TEMP/qa-ui.json"
 
       - name: Build wheelhouse and source package
