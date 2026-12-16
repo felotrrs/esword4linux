@@ -188,8 +188,8 @@ esword4linux
 The package bundles PySide6-Essentials, shiboken6, Qt 6 and PyYAML in a private
 runtime under `/opt/esword4linux` and installs the desktop entry, icons, man
 page and license texts. It uses the distribution `/usr/bin/python3` without
-modifying system Python. The latest PPA package remains `0.6.0-1` until the
-0.7.0 binary is uploaded with separate authorization.
+modifying system Python. The latest published PPA package is `0.7.0-1`; the
+`0.8.0-3` candidate requires separate publication authorization.
 
 The result is `dist/deb/esword4linux_<version>_amd64.deb`, where `<version>`
 is the Debian revision from `debian/changelog`. X11 was validated on Linux Mint

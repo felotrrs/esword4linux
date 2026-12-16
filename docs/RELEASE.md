@@ -10,8 +10,15 @@ that builds untrusted release code never receives signing credentials.
 - API: <https://api.launchpad.net/1.0/~felotrrs/+archive/ubuntu/esword4linux>
 - Series: `noble`
 - Architecture: `amd64` (Launchpad builds it; no `.deb` is uploaded)
-- Initial target: `0.7.0-1`
-- Currently published source: `0.6.0-1`
+- Published source/binaries: query Launchpad's public API or the repository
+  helper instead of hard-coding a version here:
+  ```bash
+  python3 tools/release/launchpad.py check \
+    --version <candidate-version> --series noble \
+    --ppa ppa:felotrrs/esword4linux
+  ```
+  The JSON output lists `published_versions` and whether the candidate is
+  absent, pending or published.
 
 The PPA was checked through the public API: `publish=True`, the archive is
 public, and the published source/binaries are `noble/amd64`. Do not assume

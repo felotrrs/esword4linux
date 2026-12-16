@@ -162,7 +162,7 @@ Página del PPA: <https://launchpad.net/~felotrrs/+archive/ubuntu/esword4linux>
 - Es un **PPA público de terceros alojado en Launchpad**, no un repositorio
   oficial de Ubuntu. Ubuntu no revisa ni da soporte a sus paquetes.
 - El objetivo verificado es **Ubuntu 24.04 LTS (noble) en amd64**. El paquete
-  publicado más reciente del PPA sigue siendo `0.6.0-1`; la subida binaria de
+  publicado más reciente del PPA es `0.7.0-1`; la subida binaria de
   `0.8.0-3` requiere autorización separada y no está implícita en la
   publicación del código/tag. Lubuntu 24.04 se probó en una máquina virtual con
   el paquete 0.6.0: la instalación con APT funcionó y varios módulos de biblia,
@@ -202,7 +202,7 @@ El paquete incluye PySide6-Essentials, shiboken6, Qt 6 y PyYAML en un entorno
 privado bajo `/opt/esword4linux` e instala la entrada de escritorio, los iconos,
 la página de manual y los textos de licencia. Usa el `/usr/bin/python3` de la
 distribución sin modificar el Python del sistema. El paquete más reciente del
-PPA sigue siendo `0.6.0-1` hasta que se suba el binario 0.7.0 con autorización
+PPA es `0.7.0-1`; el candidato `0.8.0-3` requiere autorización de publicación
 separada.
 
 El resultado es `dist/deb/esword4linux_<version>_amd64.deb`, donde `<version>`
