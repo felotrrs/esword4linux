@@ -83,7 +83,7 @@ Round-trip verification performed:
 ```bash
 gh release download v0.5.0-lgpl-sources --dir /tmp/opencode/phase352-download --clobber
 cd /tmp/opencode/phase352-download
-sha256sum -c /mnt/StorageC/esword4linux/docs/licensing/source-archives.sha256
+sha256sum -c docs/licensing/source-archives.sha256
 ```
 
 Both checks succeeded. The release is not a draft and is not a pre-release.

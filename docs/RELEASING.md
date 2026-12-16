@@ -130,19 +130,23 @@ for example `0.5.2-1`. The upstream part must match `__version__` in
    The `Depends` field must not contain a distribution Qt package such as
    `libqt6core6`.
 
-4. Test the extracted package on an X11 session:
+4. Validate the extracted package with an isolated session:
 
    ```bash
-   XDG_CONFIG_HOME=/tmp/esw-test/config XDG_CACHE_HOME=/tmp/esw-test/cache \
-   ESWORD4LINUX_ROOT="$PWD/.build/extract/opt/esword4linux" \
-   QT_DEBUG_PLUGINS=1 .build/extract/usr/bin/esword4linux
+   packaging/qa-deb.sh dist/deb/esword4linux_<version>_amd64.deb
    ```
 
-   Verify the window opens, the first-run dialog appears on a fresh config,
-   the xcb platform plugin is loaded, and no `not found` libraries appear.
+   The script extracts the package, launches the installed launcher inside a
+   validated exclusive TEST session, checks the xcb plugin and process/window
+   state, verifies the modules folder is unchanged, and confirms the TEST
+   `library.db` was created. The host PROD marker is not inherited by the
+   extracted runtime. Never point an extracted/QA runtime at a real PROD/DEV
+   profile.
 
-5. On Wayland, if a compositor is available, run the same command with
-   `QT_QPA_PLATFORM=wayland`. Record the result in the validation matrix in
+5. On Wayland, if a compositor is available, run the same script in that
+   session; the script reports Wayland PASS only when the platform plugin loads
+   in a real compositor session (otherwise it records the plugin-load
+   diagnostic only). Record the result in the validation matrix in
    `docs/INSTALL.md`. Do not mark a distribution/session as validated unless it
    was actually exercised.
 

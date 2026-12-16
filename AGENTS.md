@@ -105,13 +105,83 @@ golden rules, the system map and the commands. The details live in `skills/`
     The full rules, including the activation hierarchy of the Bible filters,
     are in `skills/design.md`.
 
+## Workspace and environments
+
+The project is consolidated in one workspace. The repository is the only Git
+root and the only permanent DEV environment; auxiliary material lives in
+centralized siblings rather than scattered folders:
+
+```text
+<workspace>/
+  repo/          # this Git repository and the single DEV .venv
+  audit/         # verification evidence, reports, manifests and hashes
+  backups/       # rollback/history; never deleted without authorization
+  build-tools/   # pinned helper wheels used to bootstrap builds
+  marketing/     # non-runtime project material
+```
+
+Do not create scattered permanent directories, additional repositories,
+worktrees, branches or virtual environments without a concrete justification
+and explicit authorization. Do not create symlinks to keep old workspace paths
+alive.
+
+- **DEV** executes from source in `repo/` using the single `repo/.venv`
+  (`./run.sh` or `make run`). `make install` is the only bootstrap path; keep
+  pinned dependency versions unless a change is explicitly authorized.
+- **PROD** is the installed Debian/portable runtime (`/usr/bin/esword4linux`
+  and the private runtime under `/opt/esword4linux`) managed through APT. The
+  installed launcher sets `ESWORD4LINUX_ROOT` and defaults to
+  `ESWORD4LINUX_PROFILE=prod`.
+- **TEST** runs only in an exclusive temporary session created by
+  `create_test_session()`, with validated root/token/profile markers. Never
+  point TEST at a real profile, real cache or original modules for writes.
+- **Provenance decides the environment.** Source checkout/editable/venv code is
+  DEV even when a PROD `install.json` marker exists on the same host. A marker
+  applies only to the matching installed runtime whose `<root>/app` contains
+  the imported package. Contradictory DEV/PROD requests and unknown provenance
+  resolve to read-only `ambiguous` with a diagnostic; never bypass this by
+  reordering environment variables or copying markers. No profile directory,
+  marker or database may be created before the environment is resolved.
+- **Automated tests are hermetic.** They use synthetic profiles, registries,
+  markers, modules and temporary HOME/XDG paths. Never read or write a real
+  PROD/DEV profile, historical cache/settings or the owner's modules folder.
+  Host checks that verify PROD preservation are hash-based and read-only.
+- **One `library.db` per profile.** `profiles.json` binds UUIDs, config paths
+  and database paths; `config.json` owns preferences, workspaces and the
+  modules folder; `library.db` owns catalog state, pages and FTS5. Preserve
+  profile identity and data. Never regenerate, delete or reconstruct real
+  indexes or workspaces without explicit authorization; verify `quick_check`
+  before and after operational moves.
+- **Original e-Sword modules are immutable** and are never a place to store
+  profiles, indexes, markers or scratch files. Profile/test/library paths must
+  stay separate across environments.
+- **No personal absolute paths** in distributable code, packaging, tests or
+  public documentation. Use captured HOME/XDG paths, configuration values,
+  relative paths or the documented installation root (`/opt/esword4linux` for
+  the Debian runtime).
+- **Evidence and rollback.** Keep reports, hashes, manifests and validation
+  logs under the centralized `audit/`; keep rollback material/history under
+  `backups/`. Prefer incremental, manifest-verified evidence over redundant
+  full backups. Never commit generated evidence or artifacts, and never delete
+  historical backups, caches, packages or dependencies without explicit
+  authorization. Preserve historical evidence rather than rewriting its old
+  paths.
+- **Validation and release gates.** Run focused tests for the changed area and
+  the full `make test` suite before releases. Validate DEV graphically (existing
+  profile reused, no unexpected first-run wizard, catalog/indexes/workspaces
+  preserved, equivalent searches, clean close/reopen). Validate the built
+  Debian package (QA, source-vs-HEAD, private-data/ELF/runtime checks, marker,
+  version metadata, traceability and SHA-256) without touching PROD. Verify
+  PROD package, profile, configuration and indexes remain unchanged. Every
+  artifact must be traceable to a clean commit/HEAD; never install, rollback or
+  clean PROD, push, tag, publish or close PRs without explicit authorization.
+
 ## Startup and state
 
-1. No Bible or module is bundled, preloaded or hardcoded. `Settings.load()`
-   reads `~/.config/esword4linux/settings.json` (honoring `XDG_CONFIG_HOME`).
-   On first run (`resources_dir` empty) `FirstRunDialog` asks for the modules
-   folder. If the user cancels or quits, the process exits with status 0 and no
-   main window is created.
+1. No Bible or module is bundled, preloaded or hardcoded: there is no default
+   Bible and no default last reference. On first run the profile setup asks
+   for the modules folder (and profile/storage choices); cancelling exits with
+   status 0 without creating a main window.
 2. The window appears before any scan. If the catalog is empty or metadata is
    stale, a **metadata-only** scan runs in a `Worker`. Indexing and decryption
    never start automatically.
@@ -119,11 +189,16 @@ golden rules, the system map and the commands. The details live in `skills/`
    When a workspace has no resource yet, the app may fall back to the first
    available Bible/module **from the user's own catalog** so the UI is not
    blank; this is derived from the selected folder, never hardcoded.
-4. Heavy state lives in `~/.cache/esword4linux` (honoring `XDG_CACHE_HOME`):
-   `catalog.db` for metadata and index state, `content.db` for pages and FTS5.
-   Both are regenerable; the modules folder is never used for writes.
+4. Heavy state lives in one `library.db` per profile: PROD registry
+   `~/.esword4linux/`, DEV registry `<repo>/.esword4linux/`, TEST inside its
+   exclusive temporary session. `profiles.json` binds profile UUID/config/db
+   paths, `profiles/<profile>/config.json` stores preferences and workspaces,
+   and `library.db` stores catalog state, pages and `page_fts` (FTS5). These
+   files are regenerable only where documented; profiles/configs/workspaces
+   are not. The modules folder is never used for writes.
 5. Reading works without any index. The search view explains that modules must
-   be indexed before text search returns results.
+   be indexed before text search returns results. Old 0.5–0.7 XDG settings and
+   caches are read-only transition inputs, never modified or deleted silently.
 
 ## System map
 
@@ -131,24 +206,24 @@ Conceptual map (package paths are abbreviated to `core/` and `ui/` for
 readability):
 
 ```
-Modules folder (user-selected, ro)        Cache (~/.cache/esword4linux)
-  ├── BIBLES/      .bblx .bbli             ├── catalog.db  metadata + index state
-  ├── COMMENTARIES/ .cmti .cmtx            └── content.db  page + page_fts (FTS5)
-  ├── DICTIONARIES/ .dctx .dcti
-  ├── BOOKS/       .refi .topx .devx ...          ▲
-  └── root         .lexi .harx .mapx .twm         │
-             │                                    │
-             ▼                                    │
+Modules folder (user-selected, ro)        Profile registry + library.db
+  ├── BIBLES/      .bblx .bbli             ├── profiles.json (UUID/name/paths)
+  ├── COMMENTARIES/ .cmti .cmtx            ├── profiles/<profile>/config.json
+  ├── DICTIONARIES/ .dctx .dcti            └── profiles/<profile>/library.db
+  ├── BOOKS/       .refi .topx .devx ...         ├── catalog/identity/revisions
+  └── root         .lexi .harx .mapx .twm        ├── page content
+             │                                   └── page_fts (FTS5)
+             ▼                                   ▲
    core/esword/module.py ── decrypts ── core/indexer.py
-        │  (Twofish/SQLitePlus)                   │
-        │                                         ▼
-        │                               core/store.py (FTS5)
-        │                                         │
-        ▼                                         ▼
+        │  (Twofish/SQLitePlus)                  │
+        │                                        ▼
+        │                              core/store.py (FTS5)
+        │                                        │
+        ▼                                        ▼
    ui/bible_view.py  ◄── direct reading ──  core/search.py
    ui/library_view.py                        (reference | strong | text)
-        ▲                                         ▲
-        └──────────── ui/main_window.py ──────────┘
+        ▲                                        ▲
+        └──────────── ui/main_window.py ─────────┘
                           ▲
                     ui/sidebar.py (catalog by category)
 ```
@@ -171,6 +246,10 @@ The module table uses paths relative to the repository root.
 | `src/esword4linux/core/strong.py` | `StrongIndex`: auto-detects the Strong lexicon and resolves `G2316`. |
 | `src/esword4linux/core/commentary.py` | Bible↔commentary pairing by identity + actual coverage. |
 | `src/esword4linux/core/refchain.py` | Multi-citation chains (`Gen 23:1-6, 2:5-7; John 3:16`) → references. |
+| `src/esword4linux/core/runtime.py` | Effective provenance/environment detection (`PROD`/`DEV`/`TEST`/`ambiguous`); installation markers apply only to their matching installed runtime. |
+| `src/esword4linux/core/profiles.py` | Local profile registry, UUID binding, profile config and `library.db` path ownership. |
+| `src/esword4linux/core/library.py` | One `library.db` schema, identity, transactions, migration and integrity checks. |
+| `src/esword4linux/core/storage.py` | Verified SQLite backup-API storage moves without replacing profiles or following unsafe paths. |
 | `src/esword4linux/core/catalog.py` | Incremental scan, classification, language, fingerprint, duplicates and index state. |
 | `src/esword4linux/core/store.py` | `page` + `page_fts` FTS5 schema, triggers, `build_match` (modes), regex seeds and range predicates. |
 | `src/esword4linux/core/indexer.py` | Module → pages → FTS5. Process pool for encrypted Bibles. |
@@ -234,18 +313,26 @@ print(c.counts_by_kind(), c.status_counts())"
 
 ## Definition of "done"
 
-- `make test` is green. Tests that need real modules use
-  `ESWORD4LINUX_TEST_CORPUS` and skip when it is unset; they never read the
-  developer's cache.
-- **Tests never write the user's real configuration.** `Settings.save()`
-  writes to the module-level `SETTINGS_FILE`; `tests/conftest.py` redirects
-  `SETTINGS_FILE`/`CONFIG_DIR` to a temporary directory, because a test that
-  builds a `MainWindow` calls `Settings.save()` and would otherwise overwrite
-  `~/.config/esword4linux/settings.json` (including `cache_dir`).
+- `make test` is green from the consolidated repository root. Tests that need
+  real modules use `ESWORD4LINUX_TEST_CORPUS` and skip when it is unset; they
+  never read the developer's cache or a real profile. Every automated test uses
+  an isolated TEST session or synthetic temporary HOME/XDG/profile/marker and
+  leaves real DEV/PROD data untouched.
+- The app's environment is resolved from effective provenance: source/editable
+  DEV ignores unrelated host markers; installed markers apply only to the
+  matching runtime; contradictory or ambiguous provenance stays read-only with
+  a diagnostic; valid TEST sessions remain isolated.
+- `git diff --check` is clean, `git status` contains only intended changes,
+  and `CLAUDE.md` remains a symlink to this file if present.
+- The single `repo/.venv` passes `pip check`, imports `esword4linux` from
+  `repo/src`, and matches the pinned dependency versions; no second DEV
+  virtual environment is active.
+- DEV graphical validation uses the existing profile without creating a new
+  registry, preserving preferences/workspaces/indexes and clean close/reopen.
 - `make drift` reports no unexpected drift when `ESWORD4LINUX_VENDOR_ORIGIN` is
   set; without it the check skips cleanly.
-- The app starts with `./run.sh`: on first run it asks for the modules folder,
-  and cancelling exits cleanly.
+- The app starts with `./run.sh`: on a truly empty profile it asks for the
+  modules folder/profile setup, and cancelling exits cleanly.
 - Reading a Bible works without an index.
 - Behavior change → one line in `docs/CHANGELOG.md`.
 - Open work → `docs/TECH_DEBT.md`.
@@ -256,6 +343,9 @@ print(c.counts_by_kind(), c.status_counts())"
   clear their value, and the window minimum stays low.
 - New behaviour → a regression test in `tests/` (see `skills/testing.md`);
   the suite stays hermetic and the corpus tests stay opt-in.
+- Debian/package validation runs from a clean final commit/HEAD, records the
+  artifact SHA-256 and source correspondence, and leaves any installed PROD
+  package/profile/indexes unchanged unless an update was explicitly authorized.
 
 ## Version bump
 
@@ -278,6 +368,14 @@ Then rebuild the `.deb` and check that the previous version is gone:
 ```bash
 git grep -n "<previous version>" -- README.md README.es.md docs/INSTALL.md
 ```
+
+When only the Debian revision changes (for example `0.8.0-2` → `0.8.0-3`)
+keep `__version__` at the functional version, add a new `debian/changelog`
+entry, update `packaging/install.json`, `packaging/runtime-manifest.yaml`,
+`tests/test_release_metadata.py` and candidate package names in
+`README.md`/`README.es.md`/`docs/INSTALL.md`, and record the correction in
+`docs/CHANGELOG.md`. Do not repeat the What's New notes for a revision-only
+change. Historical changelog entries may retain older revisions.
 
 The full maintainer checklist, including tag publishing, lives in
 `docs/RELEASING.md`. Tags are only created and pushed with explicit
@@ -358,12 +456,22 @@ When a development task is completed:
 
 Only create commits after explicit user authorization.
 
-Before committing, verify that the staged changes contain only the intended
-files.
+- Keep commits scoped to one identifiable purpose; do not amend existing
+  commits or rewrite history unless explicitly authorized.
+- Before staging, inspect `git status` and `git diff`; stage explicit paths
+  and verify the staged set contains no secrets, personal paths/data, modules,
+  generated artifacts, caches or real profile data.
+- Use English-first commit messages/documentation; preserve attribution such as
+  PR credits and never alter unrelated history.
+- Validation and evidence must correspond to the final clean HEAD used to
+  build/publish artifacts.
 
 ### GitHub synchronization
 
-Only execute `git push` after explicit user authorization.
+Only execute `git push` after explicit user authorization. Git tags,
+GitHub/Launchpad releases, PR closure and PROD package installation/rollback
+are separate operations that also require explicit authorization; never treat
+a push as permission for them.
 
 Before pushing:
 

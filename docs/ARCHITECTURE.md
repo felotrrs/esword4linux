@@ -193,10 +193,16 @@ The environment is detected before any persistent path is used:
 
 | Environment | Detection | Registry |
 |---|---|---|
-| PROD | installation marker (`install.json`) from the Debian/portable launcher | `~/.esword4linux/profiles.json` |
-| DEV | source checkout, `run.sh`, editable/venv import | `<repo>/.esword4linux/profiles.json` |
-| TEST | exclusive temporary session with token | session-local, never persisted |
-| ambiguous | no verified provenance | read-only diagnostic; no persistent writes |
+| PROD | `install.json` bound to the matching installed runtime (`<root>/app` contains the imported package; the Debian system marker belongs only to `/opt/esword4linux`) | `~/.esword4linux/profiles.json` |
+| DEV | source checkout, `run.sh`, editable/venv import; unrelated host PROD markers are ignored | `<repo>/.esword4linux/profiles.json` |
+| TEST | exclusive temporary session with validated root/token/profile markers | session-local, never persisted |
+| ambiguous | unknown, missing or contradictory provenance | read-only diagnostic; no persistent writes |
+
+The presence of `/usr/share/esword4linux/install.json` on a host does not make
+a source checkout or editable virtual environment PROD. Conversely, a
+contradictory DEV/PROD request cannot turn an installed runtime into another
+environment. Ambiguity and contradictions produce a read-only diagnostic
+before any profile directory, marker or database is created.
 
 `profiles.json` stores the profile UUID, display name, config path and database
 path. `config.json` stores the UUID check, modules folder and preferences.
