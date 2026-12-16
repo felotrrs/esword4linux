@@ -432,6 +432,17 @@ Consulta [AGENTS.md](AGENTS.md) para las reglas del proyecto,
 [CONTRIBUTING.md](CONTRIBUTING.md) para el flujo de desarrollo y [docs/](docs/)
 para arquitectura, notas de formato, deuda técnica y ADRs.
 
+## Colaboradores y agradecimientos
+
+- **Daniel Bearden ([@danielmusician](https://github.com/danielmusician))** —
+  propuso las mejoras de multiprocessing para la indexación de Biblias
+  cifradas en el [PR #7](https://github.com/felotrrs/esword4linux/pull/7).
+  El proyecto integró una versión adaptada de esa contribución (procesos
+  worker con intérprete limpio y propagación explícita de fallos del pool y
+  de los workers); las adaptaciones posteriores y su mantenimiento forman
+  parte del código de esword4linux. Consulta
+  [docs/CHANGELOG.md](docs/CHANGELOG.md) para más detalles.
+
 ## Licencia
 
 **GPL-3.0**. El descifrador Twofish es un port de

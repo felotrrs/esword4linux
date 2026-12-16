@@ -414,6 +414,16 @@ See [AGENTS.md](AGENTS.md) for the project rules, [CONTRIBUTING.md](CONTRIBUTING
 for the development workflow, and [docs/](docs/) for architecture, format notes,
 technical debt and ADRs.
 
+## Contributors and acknowledgements
+
+- **Daniel Bearden ([@danielmusician](https://github.com/danielmusician))** —
+  proposed the encrypted-Bible multiprocessing improvements in
+  [PR #7](https://github.com/felotrrs/esword4linux/pull/7). The project
+  integrated an adapted version of that contribution (clean-interpreter
+  worker processes and explicit pool/worker failure handling); subsequent
+  adaptations and maintenance are part of the esword4linux codebase. See
+  [docs/CHANGELOG.md](docs/CHANGELOG.md) for details.
+
 ## License
 
 **GPL-3.0**. The Twofish decryptor is a port of
